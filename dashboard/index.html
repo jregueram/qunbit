@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0D1B19" />
+    <title>Qunbit · Trading algorítmico</title>
+    <link rel="icon" href="/qunbit-icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/views.js"></script>
+    <script defer src="/markets.js"></script>
+    <link rel="stylesheet" href="/personal.css" />
+    <script defer src="/personal.js"></script>
+    <script defer src="/qwen-peer.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <section id="access" aria-label="Cuenta Qunbit">
+      <div class="brand-panel">
+        <img class="hero-logo" alt="Qunbit" src="/qunbit-logo-inverse.svg" />
+        <div class="cover-mark" aria-hidden="true">
+          <img src="/qunbit-symbol.svg" alt="" />
+        </div>
+        <div class="cover-foot">
+          <b>Trading algorítmico</b><span>QUNBIT / V1.1 BETA</span>
+        </div>
+      </div>
+      <main class="auth-panel">
+        <div class="auth-box">
+          <div class="account-switch" aria-label="Acceso a Qunbit">
+            <a id="back-login" href="#acceso" aria-current="page">Entrar</a
+            ><a id="create-account" href="#alta-correo">Crear cuenta</a>
+          </div>
+          <h1 id="auth-title">Iniciar sesión</h1>
+          <p id="auth-desc">Accede a tu cartera y a la actividad del bot.</p>
+          <form id="account-form">
+            <div id="email-field">
+              <label for="email">Correo electrónico</label
+              ><input
+                id="email"
+                name="email"
+                type="email"
+                autocomplete="username"
+                placeholder="tu@correo.com"
+                required
+                maxlength="254"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
+            <div id="alias-field" hidden>
+              <label for="alias">Alias de usuario (opcional)</label
+              ><input
+                id="alias"
+                name="alias"
+                autocomplete="off"
+                placeholder="@usuario"
+                maxlength="32"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
+            <label for="password">Contraseña de Qunbit</label
+            ><input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+              maxlength="128"
+            />
+            <label class="remember-login"><input type="checkbox" id="remember-login" autocomplete="off" />Recordar mi sesión durante 30 días</label>
+            <button class="submit" id="auth-submit" disabled type="submit">
+              Entrar en Qunbit
+            </button>
+          </form>
+          <div id="signup">
+            <a class="secondary" href="/community.html">Comunidad de inversores ↗</a>
+            <a
+              id="google"
+              class="secondary center"
+              hidden
+              href="/auth/google/start?remember=0"
+              >Continuar con Google <span aria-hidden="true">↗</span></a
+            >
+          </div>
+          <p
+            class="feedback"
+            id="access-msg"
+            role="status"
+            aria-live="polite"
+          ></p>
+          <div id="connect-panel" hidden>
+            <p class="feedback" id="connect-status" role="status" aria-live="polite"></p>
+            <button type="button" class="secondary" id="connect-retry">Volver a comprobar conexión</button>
+          </div>
+        </div>
+      </main>
+    </section>
+    <div id="terminal" hidden>
+      <aside class="rail">
+        <a class="wordmark" href="#inicio"
+          ><img src="/qunbit-logo-inverse.svg" alt="Qunbit"
+        /></a>
+        <nav class="fi-primary" aria-label="Navegación principal">
+<a href="#inicio"><span class="fi-symbol" aria-hidden="true">⌂</span><span>Inicio</span></a>
+<a href="#finanzas"><span class="fi-symbol" aria-hidden="true">≋</span><span>Finanzas</span></a>
+<a href="#inversion"><span class="fi-symbol" aria-hidden="true">↗</span><span>Inversión</span></a>
+<a href="#asesor"><span class="fi-symbol" aria-hidden="true">✦</span><span>Asesor IA</span></a>
+<a href="#mas"><span class="fi-symbol" aria-hidden="true">•••</span><span>Más</span></a>
+</nav>
+        <nav class="fi-investment" aria-label="Secciones de inversión paper">
+          <a class="fi-overview-link" href="#resumen"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 4H10V10H4Z M14 4H20V10H14Z M4 14H10V20H4Z M14 14H20V20H14Z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              /></svg
+            >Visión general</a
+          ><a href="#mercados"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 19h18M5 15l4-6 4 4 6-9M15 4h4v4"/></svg>Mercados</a><a href="#cartera"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 7H20V19H4Z M4 7V5H17V7 M15 11H20V15H15Z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              /></svg
+            >Cartera</a
+          ><a href="#actividad"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M3 7H19 M15 3L19 7L15 11 M21 17H5 M9 13L5 17L9 21"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              /></svg
+            >Actividad</a
+          ><a href="#estadisticas"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M3 5H9L15 14H21 M3 9H8L14 18H21 M3 13H6L10 19"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              /></svg
+            >Estadísticas</a
+          ><a href="#aprendizaje">Aprendizaje</a
+          ><a href="#agentes"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M9 8V5H4V10H7 M15 16V19H20V14H17 M8 16L16 8 M5 13L11 19 M13 5L19 11"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              /></svg
+            >Agentes</a
+          ><a href="#noticias"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 4H20V20H4Z M7 8H17 M7 12H12 M7 16H17"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+              /></svg
+            >Noticias</a
+          ><a href="#resultados"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M3 19H21 M5 16V10H8V16 M11 16V7H14V16 M17 16V4H20V16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+              /></svg
+            >Resultados acumulados</a>
+          <a href="/community.html"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2M15 5a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5"/></svg>Comunidad de inversores</a>
+        </nav>
+        <div class="rail-foot">
+          <span>QUNBIT</span><strong>AI &amp; Quantum Financial Intelligence</strong>
+        </div>
+      </aside>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="top-right">
+            <button id="theme-switch" type="button">Tema oscuro</button><span id="who"></span
+            ><button class="text-btn" id="logout" type="button">Salir</button>
+          </div>
+        </header>
+        <main class="content" id="main">
+          <div class="heading">
+            <div>
+              <p class="eyebrow">Mi cuenta</p>
+              <h1 id="title">Visión general</h1>
+            </div>
+            <div class="sync" id="sync"></div>
+          </div>
+          <p class="feedback" id="message" role="status" aria-live="polite"></p>
+          <div id="view"></div>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.terminal" android:versionCode="17" android:versionName="1.1.0-beta.9">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <application android:extractNativeLibs="true" android:label="Qunbit" android:icon="@drawable/qunbit" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:networkSecurityConfig="@xml/network_security" android:usesCleartextTraffic="false">
+        <activity android:name=".TerminalActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+        <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+        <provider android:name=".UpdateFile" android:authorities="ch.investai.terminal.updates" android:exported="false" android:grantUriPermissions="true"/>
+    </application>
+</manifest>

@@ -1,0 +1,12 @@
+**
+!backtesting/
+!backtesting/*.py
+!engines/
+!engines/quantum/
+!engines/quantum/*.py
+!learning/
+!learning/*.py
+!research_data/
+!research_data/*.csv
+!infrastructure/
+!infrastructure/Dockerfile

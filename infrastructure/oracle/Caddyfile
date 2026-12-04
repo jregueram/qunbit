@@ -1,0 +1,8 @@
+# Qunbit managed site
+{
+	admin off
+}
+QUNBIT_HOST {
+	encode gzip
+	reverse_proxy 127.0.0.1:8765
+}

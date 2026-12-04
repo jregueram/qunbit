@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1b19">
+  <title>Comunidad de inversores · Qunbit</title>
+  <link rel="icon" href="/qunbit-icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/community.css">
+  <script defer src="/community.js"></script>
+</head>
+<body class="social">
+  <header class="social-header"><div class="shell mast">
+    <a href="/" aria-label="Volver a Qunbit"><img src="/qunbit-logo-inverse.svg" alt="Qunbit"></a>
+    <span class="space-name">Comunidad</span>
+    <div class="member-menu" hidden><span id="menu-member"></span><button id="leave" type="button" class="quiet">Salir</button></div>
+    <a class="back-terminal" href="/">Terminal ↗</a>
+  </div></header>
+  <main>
+    <section class="shell gate" id="gate">
+      <div class="gate-intro">
+        <div class="identity-mark" aria-hidden="true"><img src="/qunbit-symbol.svg" alt=""></div>
+        <div><h1>Comunidad<br>de inversores</h1><p>Comparte tus análisis en imágenes y compite con una cartera virtual de 100 CHF.</p></div>
+      </div>
+      <div class="gate-form">
+        <div class="mode-switch"><button type="button" id="mode-login" aria-pressed="true">Entrar</button><button type="button" id="mode-register" aria-pressed="false">Crear perfil</button></div>
+        <h2 id="access-heading">Accede a tu perfil</h2>
+        <p class="hint">Este perfil tiene su propio correo de acceso y un alias público.</p>
+        <form id="member-form">
+          <label for="member-email">Correo electrónico</label><input id="member-email" type="email" autocomplete="username" required maxlength="254">
+          <div id="nickname-field" hidden><label for="member-nick">Alias público</label><input id="member-nick" maxlength="33" autocapitalize="none" spellcheck="false" placeholder="@tualias" aria-describedby="nickname-hint"><small id="nickname-hint" class="hint">Entre 3 y 32 letras, números o guiones bajos.</small></div>
+          <label for="member-pass">Contraseña</label><input id="member-pass" type="password" autocomplete="current-password" maxlength="128" required>
+          <label class="remember-login"><input type="checkbox" id="member-remember" autocomplete="off">Recordar mi sesión durante 30 días</label>
+          <button type="submit" class="primary" id="enter">Entrar en la comunidad</button>
+        </form>
+        <p class="notice" id="access-feedback" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="shell member-space" id="space" hidden>
+      <div class="space-top"><h1>Comunidad de inversores</h1><button id="refresh" type="button" class="quiet refresh">Actualizar</button></div>
+      <div class="social-nav" role="group" aria-label="Secciones de comunidad">
+        <button type="button" id="show-feed" aria-pressed="true">Publicaciones</button>
+        <button type="button" id="show-league" aria-pressed="false">Liga de inversores</button>
+      </div>
+      <p class="notice" id="global-feedback" role="status" aria-live="polite"></p>
+      <div class="columns" id="feed-page">
+        <section>
+          <div class="section-head"><h2>Publicaciones</h2><button class="primary" type="button" id="new-post" aria-expanded="false" aria-controls="composer">Publicar</button></div>
+          <form id="composer" class="panel composer" hidden>
+            <label for="story">Tu publicación</label><textarea id="story" rows="3" maxlength="2000" placeholder="Comparte tu análisis…" required></textarea>
+            <label for="upload">Fotografía</label><input id="upload" type="file" accept="image/jpeg,image/png,image/webp" required>
+            <img id="photo-preview" class="preview" alt="Foto seleccionada" hidden>
+            <p class="hint">JPEG, PNG o WebP. Qunbit ajusta la imagen antes de publicarla.</p>
+            <div class="form-actions"><button type="button" class="quiet" id="cancel-post">Cancelar</button><button class="primary" id="publish" type="submit">Publicar foto</button></div>
+            <p class="notice" id="post-feedback" role="status"></p>
+          </form>
+          <form id="filter-form" class="filter-form" role="search" aria-label="Publicaciones por alias">
+            <label class="sr-only" for="filter-nick">Buscar por alias</label><input id="filter-nick" type="search" maxlength="33" autocapitalize="none" spellcheck="false" placeholder="Buscar por @alias"><button class="quiet" type="submit">Buscar</button><button class="quiet" id="clear-filter" type="button" hidden>Ver todas</button>
+          </form>
+          <div id="posts" aria-live="polite"></div>
+        </section>
+        <aside class="right-column"><div class="challenge-card"><h2>Tu cartera de liga</h2><strong id="summary-equity"></strong><p id="summary-profit"></p><button id="open-league" class="ink-link" type="button">Ver la clasificación <span aria-hidden="true">↗</span></button></div>
+        <div class="panel leaders"><h3>Primeros puestos</h3><ol id="leaders"></ol></div></aside>
+      </div>
+      <div id="league-page" hidden>
+        <div class="section-head"><h2>Clasificación</h2><span class="hint" id="participants"></span></div>
+        <p class="rules" id="rules"></p><p class="hint source-line" id="price-source"></p>
+        <div class="columns league-columns">
+          <div class="panel standings"><div class="board-scroll"><table><caption class="sr-only">Clasificación por rendimiento de la cartera virtual</caption><thead><tr><th>Puesto</th><th>Inversor</th><th>Patrimonio</th><th>Rendimiento</th></tr></thead><tbody id="board"></tbody></table></div></div>
+          <aside class="panel allocation"><h3>Tu asignación</h3><p id="own-cash"></p><p class="hint" id="own-holdings"></p>
+            <form id="allocation-form"><label for="asset">Activo</label><select id="asset"><option>BTC</option><option>ETH</option><option>EUR</option><option>USD</option></select>
+              <label for="allocation-percent">Porcentaje objetivo de la cartera</label><div class="percent"><input id="allocation-percent" type="number" step="1" min="0" max="100" value="0" required><span>%</span></div>
+              <small class="hint">El resto se conserva en CHF. Elige 0 % para volver a efectivo.</small>
+              <button type="submit" id="allocate" class="primary">Aplicar asignación</button><p class="notice" id="allocation-feedback" role="status"></p>
+            </form></aside>
+        </div>
+        <section class="history panel"><h3>Tus últimas operaciones</h3><div id="fills"></div></section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

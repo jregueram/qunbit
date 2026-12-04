@@ -1,0 +1,12 @@
+[Unit]
+Description=Acceso público HTTP y HTTPS para Qunbit
+After=network.target netfilter-persistent.service
+Before=caddy.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -ec '/usr/sbin/iptables -w -C INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT || /usr/sbin/iptables -w -I INPUT 1 -p tcp -m multiport --dports 80,443 -j ACCEPT'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

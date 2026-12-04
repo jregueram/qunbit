@@ -1,0 +1,5 @@
+river==0.27.0
+qiskit==2.6.2
+qiskit-aer==0.18.4
+pennylane==0.45.1
+optuna==5.1.0

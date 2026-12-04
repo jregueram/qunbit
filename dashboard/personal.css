@@ -1,0 +1,557 @@
+:root {
+  --fi-bg: #f4f6fb;
+  --fi-card: #fff;
+  --fi-text: #192338;
+  --fi-muted: #536077;
+  --fi-edge: #dce1ec;
+  --fi-active: #4437a5;
+  --fi-tint: #ece9ff;
+}
+:root[data-theme="dark"] {
+  --fi-bg: #121722;
+  --fi-card: #1c2332;
+  --fi-text: #f2f5fc;
+  --fi-muted: #b1bbcf;
+  --fi-edge: #364154;
+  --fi-active: #c6bbff;
+  --fi-tint: #332c53;
+}
+#terminal .workspace {
+  background: var(--fi-bg);
+  color: var(--fi-text);
+}
+#terminal .heading {
+  border-color: var(--fi-edge);
+}
+#terminal .rail {
+  background: linear-gradient(155deg, #1d2340, #172d36);
+  color: white;
+}
+#terminal .rail nav a {
+  color: #ebecfa;
+  border-radius: 12px;
+}
+#terminal .rail nav a[aria-current="page"],
+#terminal .rail nav a[data-section-current="true"] {
+  background: linear-gradient(110deg, #5b4ab3, #424d83);
+  color: white;
+}
+#terminal .topbar {
+  background: var(--fi-card);
+  color: var(--fi-text);
+  border-color: var(--fi-edge);
+}
+#terminal .fi-primary a {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 44px;
+}
+.fi-symbol {
+  font-family: Arial, sans-serif;
+  font-size: 1.15rem;
+  min-width: 1.3rem;
+  text-align: center;
+}
+.fi-view {
+  color: var(--fi-text);
+  display: grid;
+  gap: 1.2rem;
+}
+.fi-view a {
+  color: var(--fi-active);
+  font-weight: 650;
+  text-underline-offset: 0.2em;
+}
+.fi-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.fi-card {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  padding: clamp(18px, 2.4vw, 32px);
+  border: 1px solid var(--fi-edge);
+  border-radius: 20px;
+  background: var(--fi-card);
+  color: var(--fi-text);
+}
+.fi-card h2 {
+  font-size: clamp(1.15rem, 2vw, 1.5rem);
+}
+.fi-card .muted,
+.fi-view .muted {
+  color: var(--fi-muted);
+}
+.fi-card.fi-hero,
+.fi-card.fi-advisor {
+  align-self: stretch;
+  color: white;
+  border: 0;
+}
+.fi-card.fi-hero {
+  background: linear-gradient(120deg, #363181, #5249a9 65%, #446c92);
+}
+.fi-card.fi-advisor {
+  background: linear-gradient(130deg, #372458, #573578 65%, #77518c);
+}
+.fi-hero .muted,
+.fi-advisor a,
+.fi-advisor label {
+  color: #f3efff !important;
+}
+.fi-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--fi-edge);
+  overflow-wrap: anywhere;
+}
+.fi-row strong {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.fi-controls {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.fi-tab,
+.fi-view button.secondary {
+  background: var(--fi-card);
+  color: var(--fi-text);
+  min-height: 42px;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--fi-edge);
+  border-radius: 12px;
+}
+.fi-tab[aria-pressed="true"] {
+  background: var(--fi-tint);
+  color: var(--fi-active);
+  border-color: var(--fi-active);
+}
+.fi-form {
+  display: grid;
+  gap: 0.7rem;
+}
+.fi-form label,
+.fi-period label {
+  color: inherit;
+  margin: 0;
+  font-weight: 600;
+  display: grid;
+  gap: 0.2rem;
+}
+.fi-period {
+  display: flex;
+  justify-content: flex-end;
+}
+.fi-view input,
+.fi-view select {
+  color-scheme: light;
+  width: 100%;
+  min-width: 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--fi-edge);
+  border-radius: 9px;
+  background: var(--fi-card);
+  color: var(--fi-text);
+  font: inherit;
+}
+:root[data-theme="dark"] .fi-view input,
+:root[data-theme="dark"] .fi-view select {
+  color-scheme: dark;
+}
+.fi-form button[type="submit"],
+.fi-form button:not([type]) {
+  background: #5240a6;
+  color: #fff;
+  border-radius: 12px;
+  min-height: 44px;
+  font-weight: 650;
+}
+.fi-view :focus-visible {
+  outline: 3px solid #7980ea;
+  outline-offset: 3px;
+}
+#theme-switch {
+  color: var(--fi-text);
+  background: var(--fi-tint);
+  padding: 0.4rem 0.8rem;
+  border-radius: 20px;
+}
+@media (max-width: 720px) {
+  #terminal .rail .fi-primary {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 10;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    background: #18223a;
+    padding: 4px 3px max(4px, env(safe-area-inset-bottom));
+    box-shadow: 0 -1px 5px #1113;
+  }
+  #terminal .rail .fi-primary a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-width: 0;
+    padding: 3px 1px;
+    font-size: 0.73rem;
+    line-height: 1.2;
+  }
+  .fi-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #terminal .content {
+    padding-bottom: 95px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fi-view * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+.fi-value {
+  font-size: clamp(2rem, 4vw, 4rem);
+  letter-spacing: -0.05em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.fi-print {
+  display: none;
+}
+@media print {
+  body:has(.fi-print) > :not(.fi-print) {
+    display: none !important;
+  }
+  .fi-print {
+    display: grid !important;
+    color: #111;
+    background: white;
+  }
+  .fi-print .fi-card {
+    break-inside: avoid;
+    color: #111;
+    background: white;
+  }
+}
+.fi-layout > #qwen-widget,
+.fi-layout > .priority-analysis {
+  margin: 0;
+  padding: clamp(18px, 2.4vw, 32px);
+  border: 0;
+  border-radius: 20px;
+  align-self: stretch;
+  color: #fff;
+  background: linear-gradient(125deg, #382559, #59417d);
+}
+.fi-layout > #qwen-widget form {
+  display: grid;
+  gap: 0.45rem;
+}
+.fi-layout meter {
+  width: 100%;
+  height: 1rem;
+  accent-color: var(--fi-active);
+}
+#main[data-domain="personal"] .heading,
+#main[data-domain="personal"] .eyebrow,
+#main[data-domain="personal"] .sync,
+#main[data-domain="personal"] .feedback {
+  color: var(--fi-text);
+}
+.fi-options label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--fi-text);
+}
+.fi-options input[type="checkbox"] {
+  width: 1rem;
+  min-height: auto;
+}
+.fi-view textarea {
+  width: 100%;
+  padding: 0.55rem;
+  border: 1px solid var(--fi-edge);
+  border-radius: 8px;
+  color: var(--fi-text);
+  background: var(--fi-card);
+  font: inherit;
+}
+
+/* Investment shares the personal-finance surfaces and typography in both themes. */
+#main[data-domain="paper"] {
+  --paper: var(--fi-text);
+  --ink: var(--fi-text);
+  --surface: var(--fi-card);
+  --secondary: var(--fi-muted);
+  --line: var(--fi-edge);
+  --black: var(--fi-bg);
+  --lime: var(--fi-active);
+  --green: #117555;
+  --soft: #9e371e;
+  color: var(--fi-text);
+  background: var(--fi-bg);
+  border-radius: 0;
+}
+:root[data-theme="dark"] #main[data-domain="paper"] {
+  --green: #75d8ab;
+  --soft: #ffad98;
+}
+#main[data-domain="paper"] :is(.heading, .eyebrow, .sync, .feedback) {
+  color: var(--fi-text);
+  border-color: var(--fi-edge);
+}
+#main[data-domain="paper"]
+  :is(
+    .section,
+    .agent-row,
+    .order-row,
+    .news-card,
+    .committee-opportunities,
+    .optimizer-panel,
+    .market-detail,
+    .priority-analysis
+  ) {
+  background: var(--fi-card);
+  border: 1px solid var(--fi-edge);
+  border-radius: 18px;
+  color: var(--fi-text);
+  box-shadow: 0 6px 22px rgb(22 29 62 / 0.055);
+}
+#main[data-domain="paper"]
+  :is(.section, .market-detail, .committee-opportunities, .priority-analysis) {
+  padding: clamp(16px, 2.1vw, 30px);
+}
+#main[data-domain="paper"] .section :is(h2, h3, h4),
+#main[data-domain="paper"] .heading h1 {
+  color: var(--fi-text);
+}
+#main[data-domain="paper"]
+  :is(
+    .source,
+    .muted,
+    .cited-data,
+    .metric-label,
+    .market-method,
+    .story-summary,
+    th,
+    .study-description,
+    .qpu-record dt
+  ) {
+  color: var(--fi-muted);
+}
+#main[data-domain="paper"]
+  :is(
+    .coverage-card,
+    .ibm-connection,
+    .qpu-provider,
+    .control-card,
+    .optimizer-facts
+  )
+  :is(td, dd, strong) {
+  color: var(--fi-text);
+}
+#main[data-domain="paper"]
+  :is(.section, .priority-analysis, .committee-opportunities)
+  a {
+  color: var(--fi-active);
+  text-underline-offset: 0.2em;
+}
+#main[data-domain="paper"]
+  :is(
+    .performance-owner,
+    .research-side,
+    .market-estimate,
+    .physical-verdicts,
+    .belenos-decisions,
+    .qpu-panel,
+    .order-detail,
+    .agent-body,
+    .market-manual,
+    .market-readonly
+  ) {
+  background: var(--fi-bg);
+  color: var(--fi-text);
+  border-color: var(--fi-edge);
+  border-radius: 12px;
+}
+#main[data-domain="paper"] :is(.capital-sheet, #qwen-widget) {
+  color: white;
+  border: 0;
+  border-radius: 20px;
+  align-self: stretch;
+  background: linear-gradient(120deg, #363181, #5249a9 65%, #446c92);
+}
+#main[data-domain="paper"]
+  .capital-sheet
+  :is(
+    h2,
+    h3,
+    .metric-val,
+    .portfolio-value,
+    .capital-title,
+    .capital-balance,
+    .metrics,
+    .metric,
+    .capital-range,
+    .capital-net,
+    .source
+  ) {
+  color: white;
+}
+#main[data-domain="paper"] .capital-sheet .metrics {
+  border-color: #ffffff50;
+}
+#main[data-domain="paper"] #qwen-widget {
+  background: linear-gradient(130deg, #372458, #573578 65%, #77518c);
+}
+#main[data-domain="paper"] #qwen-widget :is(h2, h3, strong, a, summary, label) {
+  color: #fff;
+}
+#main[data-domain="paper"] #qwen-widget .qwen-decision {
+  border-color: #ffffff45;
+}
+#main[data-domain="paper"] .priority-analysis :is(h2, h3, strong, summary) {
+  color: var(--fi-text);
+}
+#main[data-domain="paper"] .chart {
+  background: #202641;
+  color: #f5f3ff;
+  border-radius: 14px;
+  border: 1px solid #474f70;
+  padding: 12px;
+}
+#main[data-domain="paper"]
+  .chart
+  :is(h2, h3, .source, .muted, .chart-readout, figcaption) {
+  color: #f5f3ff;
+}
+#main[data-domain="paper"]
+  :is(.action, button[type="submit"], #qwen-widget button) {
+  border-radius: 11px;
+  background: #5140a6;
+  color: #fff;
+  border: 1px solid #7565bf;
+}
+#main[data-domain="paper"] :is(input, select, textarea, .secondary) {
+  color: var(--fi-text);
+  background: var(--fi-card);
+  border: 1px solid var(--fi-edge);
+  border-radius: 9px;
+}
+#main[data-domain="paper"] .market-select {
+  color: var(--fi-active);
+  background: var(--fi-tint);
+  border-radius: 8px;
+}
+#main[data-domain="paper"] :is(.positive, .buy, .ready) {
+  color: var(--green);
+}
+#main[data-domain="paper"] :is(.negative, .sell, .stopped) {
+  color: var(--soft);
+}
+#main[data-domain="paper"] .capital-sheet .negative {
+  color: #ffd7cf;
+}
+#main[data-domain="paper"] .capital-sheet .positive {
+  color: #c2f6d8;
+}
+#main[data-domain="paper"] :focus-visible {
+  outline: 3px solid #838df5;
+  outline-offset: 3px;
+}
+#terminal .fi-investment {
+  gap: 3px;
+  border-top: 1px solid #57617a;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+@media (max-width: 720px) {
+  #terminal .fi-investment {
+    margin-top: 0;
+    padding: 4px 0;
+    scrollbar-width: thin;
+  }
+  #main[data-domain="paper"] .section {
+    padding: 16px;
+  }
+}
+
+#terminal .top-right,
+#terminal #who,
+#terminal #logout {
+  color: var(--fi-text);
+}
+#main[data-domain="paper"] #qwen-widget input {
+  color: var(--fi-text);
+  background: var(--fi-card);
+}
+#main[data-domain="paper"] #qwen-widget a {
+  color: #fff;
+}
+#main[data-domain="paper"]
+  .capital-sheet
+  :is(.capital-plot-key, .capital-range) {
+  color: #eeedff;
+}
+@media (max-width: 720px) {
+  #main[data-domain="paper"] .qunbit-board > .priority-panels {
+    order: -3;
+  }
+}
+
+#qwen-widget .qwen-chat {
+  display:flex; flex-direction:column; gap:.7rem; overflow:auto;
+  min-height:10rem; max-height:21rem; padding:.75rem .25rem;
+  overscroll-behavior:contain;
+}
+#qwen-widget .qwen-chat article {
+  max-width:90%; padding:.75rem 1rem; border-radius:1rem;
+  overflow-wrap:anywhere; text-align:start;
+}
+#qwen-widget .qwen-chat article p { white-space:pre-wrap; margin:.25rem 0 0; color:inherit; }
+#qwen-widget .qwen-chat article strong { font-size:.8rem; color:inherit; }
+#qwen-widget .qwen-user { align-self:flex-end; background:#3c437f; color:white; }
+#qwen-widget .qwen-assistant { align-self:flex-start; background:#e9f2ee; color:#173b35; }
+#qwen-widget .qwen-compose { display:flex; flex-wrap:wrap; align-items:flex-end; gap:.5rem; }
+#qwen-widget .qwen-compose label { flex:1 1 11rem; min-width:0; }
+#qwen-widget .qwen-compose input { width:100%; box-sizing:border-box; }
+#qwen-widget .qwen-activity { border-top:1px solid currentColor; padding-top:.7rem; }
+#qwen-widget .qwen-install[hidden] { display:none; }
+
+#qwen-widget .qwen-feed ol { position:relative; max-height:12rem; overflow:auto; overflow-anchor:none; padding:0 .5rem 0 0; list-style:none; }
+#qwen-widget .qwen-feed li { padding:.55rem 0; border-bottom:1px solid #87978b65; overflow-wrap:anywhere; }
+#qwen-widget .qwen-feed time { display:block; font-size:.8rem; }
+#qwen-widget .qwen-feed li p { margin:.2rem 0; }
+#qwen-widget .qwen-feed button[hidden] { display:none; }
+
+.fi-finance-nav { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
+.fi-finance-nav label { display:flex; align-items:center; gap:.45rem; margin-inline-start:auto; }
+.fi-finance-nav select { max-width:100%; }
+.fi-month-summary { grid-column:1 / -1; background:linear-gradient(112deg,#123f46,#21695e 70%,#2d7767); color:#fff; }
+.fi-view .fi-month-summary :is(h2,span,strong,p) { color:inherit; }
+.fi-month-flow { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin-block:1rem; }
+.fi-month-flow div { display:grid; gap:.2rem; }
+.fi-month-flow strong { font-size:clamp(1.35rem,3vw,2.4rem); font-variant-numeric:tabular-nums; }
+.fi-bill-entry { align-self:start; }
+.fi-bill-entry > summary { cursor:pointer; padding:.85rem 1rem; font-weight:650; }
+@media(max-width:600px){
+  .fi-finance-nav { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .fi-finance-nav .fi-tab { min-width:0; }
+  .fi-finance-nav label { grid-column:1 / -1; margin:0; justify-content:space-between; }
+}
+
+.fi-layout > .fi-card.fi-personal-wealth { align-self:start; align-content:start; min-height:0; gap:.45rem; }
+.fi-personal-wealth .fi-value { line-height:1.12; }
+.fi-personal-wealth .fi-equivalents { display:flex; flex-wrap:wrap; gap:.35rem 1.1rem; font-size:.95rem; }
+.fi-personal-wealth small { font-size:.8rem; }
+.fi-personal-wealth details { margin-top:.4rem; }

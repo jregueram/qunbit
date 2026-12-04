@@ -1,0 +1,83 @@
+package ch.investai.terminal;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Network;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.concurrent.TimeUnit;
+
+public final class UpdateJob extends JobService {
+    static final String OPEN = "ch.investai.terminal.UPDATE";
+    static final String PREFS = "android-updates";
+    private static final String CHANNEL = "qunbit-releases";
+    private static final int ID = 7310;
+    private Thread worker;
+
+    static void schedule(Context context) {
+        NotificationManager notices = context.getSystemService(NotificationManager.class);
+        notices.createNotificationChannel(new NotificationChannel(CHANNEL, "Actualizaciones de Qunbit",
+                NotificationManager.IMPORTANCE_DEFAULT));
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(ID) == null) {
+            scheduler.schedule(new JobInfo.Builder(ID, new ComponentName(context, UpdateJob.class))
+                    .setPeriodic(TimeUnit.HOURS.toMillis(6)).setPersisted(true)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
+        }
+    }
+
+    private void notifyRelease(UpdateRelease release) {
+        NotificationManager notices = getSystemService(NotificationManager.class);
+        if (!notices.areNotificationsEnabled() || notices.getNotificationChannel(CHANNEL).getImportance() ==
+                NotificationManager.IMPORTANCE_NONE || getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt("notified", 0) >= release.code) return;
+        Intent show = new Intent(this, TerminalActivity.class).setAction(OPEN)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent tap = PendingIntent.getActivity(this, ID, show, PendingIntent.FLAG_IMMUTABLE);
+        notices.notify(ID, new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true)
+                .setContentTitle("Actualización de Qunbit")
+                .setContentText("La versión " + release.name + " está lista para descargar.")
+                .setContentIntent(tap).build());
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("notified", release.code).apply();
+    }
+
+    @Override public boolean onStartJob(JobParameters params) {
+        worker = new Thread(() -> {
+            UpdateRelease received = null;
+            try {
+                Network network = Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null;
+                received = UpdateRelease.latest(this, network);
+            } catch (Exception ignored) { /* Retry on the next scheduled check. */ }
+            final UpdateRelease result = received;
+            final Thread finished = Thread.currentThread();
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (worker != finished) return;
+                worker = null;
+                try {
+                    if (result != null) notifyRelease(result);
+                } finally {
+                    jobFinished(params, false);
+                }
+            });
+        }, "qunbit-update-job");
+        worker.start();
+        return true;
+    }
+
+    @Override public boolean onStopJob(JobParameters params) {
+        if (worker != null) worker.interrupt();
+        worker = null;
+        return false;
+    }
+}

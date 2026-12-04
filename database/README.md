@@ -1,0 +1,1 @@
+El esquema del libro y las migraciones iniciales pertenecen a backend/ledger.py, learning/online.py, agents/registry.py y memory/core.py. Las bases activas están en data/ y se excluyen del código fuente. Usa las funciones públicas para escribir en el libro. PostgreSQL, pgvector y almacenamiento columnar se evaluarán con cargas reales.

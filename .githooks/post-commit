@@ -1,0 +1,8 @@
+#!/bin/sh
+cd "$(git rev-parse --show-toplevel)" || exit 1
+# Only the stable branch is distributed from the signing HP.
+[ "$(git symbolic-ref --quiet --short HEAD)" = main ] || exit 0
+# Git's hook exports the current repository environment. The publisher also
+# operates a private relay worktree, so it must discover that repository afresh.
+unset $(git rev-parse --local-env-vars)
+exec .venv/Scripts/python.exe -m scripts.publish_android --from-commit

@@ -1,0 +1,11 @@
+{
+  "name": "qunbit-render-gateway",
+  "version": "1.1.0-beta.8",
+  "private": true,
+  "engines": {
+    "node": ">=22 <27"
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  }
+}

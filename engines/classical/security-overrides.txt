@@ -1,0 +1,3 @@
+# Ajuste local validado solo para el backtest ECB de este proyecto.
+# NautilusTrader 1.231.0 declara 2026.2.0, afectada por GHSA-27vj-qcqg-25rc.
+fsspec==2026.9.0

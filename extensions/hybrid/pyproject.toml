@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=70", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qunbit-extension"
+version = "0.2.0"
+description = "Independent Qunbit analytical, quantum research and paper-trading extension"
+requires-python = ">=3.12,<3.13"
+readme = "README.md"
+dependencies = ["numpy>=2.3,<3", "scipy>=1.17,<2", "pandas>=2.2,<3", "scikit-learn>=1.8,<1.9"]
+
+[project.optional-dependencies]
+api = ["fastapi>=0.141,<0.142", "uvicorn>=0.30", "httpx>=0.28"]
+quantum = ["qiskit>=2", "qiskit-aer>=0.17", "pennylane>=0.40"]
+boosting = ["xgboost>=2", "lightgbm>=4"]
+deep = ["torch>=2", "stable-baselines3>=2", "gymnasium>=1"]
+storage = ["duckdb>=1", "pyarrow>=17"]
+tracking = ["mlflow>=3"]
+
+[project.scripts]
+qunbit-extension = "qunbit_extension.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["qunbit_extension*"]
+exclude = ["tests*", "reports*", "scripts*"]
+
+[tool.setuptools.package-data]
+qunbit_extension = ["resources/*.json", "resources/*.zip"]
+

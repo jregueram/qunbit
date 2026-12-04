@@ -1,0 +1,7 @@
+# Exact core versions exercised in the delivered test environment (Python 3.12.16).
+# Optional providers require their own integration validation.
+numpy==2.3.5
+scipy==1.17.0
+pandas==2.2.3
+scikit-learn==1.8.0
+

@@ -1,0 +1,19 @@
+[Unit]
+Description=Qunbit V0.2 (paper)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/qunbit/runtime
+ExecStartPre=-/usr/bin/docker rm qunbit-paper
+ExecStart=/usr/bin/docker run --rm --name qunbit-paper --pull=never --init --network host --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=192 --user ${QUNBIT_UID}:${QUNBIT_GID} --env-file=/etc/qunbit/accounts.env --env QUNBIT_MODE=paper --env QUNBIT_PUBLIC_ORIGIN=${QUNBIT_PUBLIC_ORIGIN} --mount type=bind,src=/var/lib/qunbit,dst=/data qunbit-paper:local
+ExecStop=/usr/bin/docker stop --time 35 qunbit-paper
+Restart=always
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
