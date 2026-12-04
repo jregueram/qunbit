@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "dashboard",
+  "redirects": [
+    {
+      "source": "/:path*",
+      "destination": "https://qunbit-relay.onrender.com/:path*",
+      "permanent": false
+    }
+  ]
+}
