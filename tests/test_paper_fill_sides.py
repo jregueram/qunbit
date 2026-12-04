@@ -5,6 +5,14 @@ from market_replay.paper_fill_sides import attempt_status, core_selection, froze
 
 
 class FillSideTests(unittest.TestCase):
+    def test_unknown_side_is_invalid(self):
+        self.assertEqual(quote_side({"bid":"1","ask":"2"}, "unknown", Decimal(2), 5), "invalid")
+
+    def test_malformed_quote_is_invalid(self):
+        for key in ("bid", "ask"):
+            book = {"bid":"1", "ask":"2", key:"malformed"}
+            self.assertEqual(quote_side(book, "buy", Decimal(2), 5), "invalid")
+
     def test_scanner_side_is_compared_to_the_booked_side(self):
         chosen = {"asset":"BTC", "side":"sell"}
         row = dict(cid=4,cycle_at=7.,scan_at=7.,outcome="filled")

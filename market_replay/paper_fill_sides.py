@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
-from decimal import Decimal as D
+from decimal import Decimal as D, InvalidOperation
 import hashlib
 import json
 from pathlib import Path
@@ -62,9 +62,14 @@ def frozen_values_match(fill, row, balance, book):
 
 
 def quote_side(book, side, price, at):
+    if side not in ("buy", "sell"):
+        return "invalid"
     if not book or any(book.get(k) is None for k in ("bid", "ask")):
         return "missing"
-    bid, ask = (D(str(book[k])) for k in ("bid", "ask"))
+    try:
+        bid, ask = (D(str(book[k])) for k in ("bid", "ask"))
+    except InvalidOperation:
+        return "invalid"
     if not (bid.is_finite() and ask.is_finite() and price.is_finite() and 0 < bid <= ask and price > 0):
         return "invalid"
     if (side == "buy" and price < ask) or (side == "sell" and price > bid):

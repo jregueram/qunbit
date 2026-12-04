@@ -96,6 +96,8 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
     android = TOOLS / "build" / "android-15"
     java = jdk / "java.exe"
     signer = android / "lib" / "apksigner.jar"
+    build_dir = Path(os.environ.get("QUNBIT_ANDROID_BUILD_DIR") or TOOLS)
+    build_dir.mkdir(parents=True, exist_ok=True)
     keys = TOOLS / "keys"
     keys.mkdir(exist_ok=True)
     env = os.environ.copy()
@@ -133,7 +135,7 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
         )
     target = LAN_TARGET if ca_cert else TARGET
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=TOOLS) as temp:
+    with TemporaryDirectory(dir=build_dir) as temp:
         out = Path(temp)
         classes = out / "classes"
         classes.mkdir()
@@ -229,7 +231,11 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
             out / "aligned.apk",
         )
         run(java, "-jar", signer, "verify", "--verbose", out / "signed.apk")
-        (out / "signed.apk").replace(target)
+        # Stage on the destination volume so publication stays atomic across drives.
+        with TemporaryDirectory(dir=target.parent) as stage_dir:
+            staged = Path(stage_dir) / target.name
+            shutil.copyfile(out / "signed.apk", staged)
+            staged.replace(target)
     print(target)
 
 
