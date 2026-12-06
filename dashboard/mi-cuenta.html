@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1b19">
+  <title>Mi cuenta · Qunbit</title>
+  <link rel="icon" href="/qunbit-icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/community.css">
+  <link rel="stylesheet" href="/personal.css">
+  <script defer src="/views.js"></script>
+  <script defer src="/personal.js"></script>
+  <script defer src="/mi-cuenta.js"></script>
+</head>
+<body class="social">
+<header class="social-header"><div class="shell mast">
+  <a href="/" aria-label="Inicio de Qunbit"><img src="/qunbit-logo-inverse.svg" alt="Qunbit"></a>
+  <span class="space-name">Mi cuenta</span>
+  <button id="leave" type="button" class="quiet" hidden>Cerrar sesión</button>
+</div></header>
+<main>
+  <section id="gate" class="shell gate" hidden>
+    <div class="gate-intro"><div><h1>Tu espacio personal</h1><p>Gestiona tus finanzas y tu cartera simulada desde tus dispositivos.</p></div></div>
+    <div class="gate-form">
+      <div class="mode-switch"><button id="login" type="button" aria-pressed="true">Iniciar sesión</button><button id="register" type="button" aria-pressed="false">Crear cuenta</button></div>
+      <h2 id="heading">Iniciar sesión</h2>
+      <form id="credentials">
+        <label for="email">Correo electrónico</label><input id="email" type="email" autocomplete="username" required maxlength="254">
+        <label for="password">Contraseña</label><input id="password" type="password" autocomplete="current-password" required maxlength="128">
+        <label class="remember-login"><input id="remember" type="checkbox">Recordar esta sesión durante 30 días</label>
+        <button id="submit" class="primary" type="submit">Entrar</button>
+      </form>
+      <p id="feedback" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+  <section class="shell member-space" id="workspace" hidden>
+    <div class="space-top"><h1>Mi cuenta</h1><a class="ink-link" href="/aportacion.html">Aportar cómputo</a></div>
+    <nav class="social-nav" aria-label="Mi cuenta">
+      <a href="#inicio">Inicio</a><a href="#finanzas">Finanzas</a><a href="#asesor">Asesor</a><a href="#mas">Ajustes</a><a href="#cartera">Cartera paper</a>
+    </nav>
+    <section id="content" aria-live="polite"></section>
+  </section>
+  <p id="status" class="shell" role="status" aria-live="polite">Consultando sesión…</p>
+</main>
+</body>
+</html>

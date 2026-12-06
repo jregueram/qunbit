@@ -37,6 +37,7 @@ from paper_trading.qpu_forward import ForwardStudy
 from paper_trading.qpu_study_version import source_digest
 from paper_trading.entry_calibration import EntryCalibration
 from paper_trading.weekly_veto_study import WeeklyVetoStudy
+from paper_trading import campaign_limits
 from paper_trading import weekly_budget
 
 ENDPOINTS = {
@@ -44,6 +45,8 @@ ENDPOINTS = {
     "gate": "https://api.gateio.ws/api/v4/spot/candlesticks",
     "mexc": "https://api.mexc.com/api/v3/klines",
 }
+from paper_trading import opportunity_recovery
+
 SECONDARY_LIMIT = 24
 QPU_BATCH = 8
 SUPPORTED = frozenset((*ENDPOINTS, "alpaca_iex"))
@@ -201,21 +204,36 @@ class UniverseStrategy:
     def reconcile(self):
         """Recover the local attempt journal if the shared portfolio committed first."""
         with closing(sqlite3.connect(self.path)) as journal, journal:
-            ids = [
-                r[0]
-                for r in journal.execute(
-                    "SELECT id FROM attempts WHERE status='pending' ORDER BY at DESC LIMIT 100"
-                )
-            ]
-            if not ids:
+            opportunity_recovery.schema(journal)
+            pending = journal.execute(
+                "SELECT id,receipt FROM attempts WHERE status='pending'"
+            ).fetchall()
+            if not pending:
                 return
+            now = self.clock()
             with self.engine._conn() as db:
-                for key in ids:
+                for key, raw in pending:
                     row = db.execute(
                         "SELECT receipt FROM market_fills WHERE request_id=? AND origin='automatic'", (key,)
                     ).fetchone()
                     if row:
                         self._record_execution(journal, key, json.loads(row[0]))
+                        continue
+                    proof = json.loads(raw) if raw else {}
+                    committee = proof.get("committee", proof) if isinstance(proof, dict) else {}
+                    grant = committee.get("qwen_final") or {}
+                    auth = grant.get("pretrade_consensus") or {}
+                    if (auth.get("policy") == "hp-specialists-on-demand-v1"
+                            and auth.get("request_id") == key and grant.get("action") == "pass"):
+                        opportunity_recovery.restore(journal,key,grant.get("market"),grant.get("side"),
+                            grant.get("at"),(grant.get("evidence") or {}).get("expires"),now,
+                            revision=auth.get("proposal_hash") or "",seq=auth.get("seq"))
+                    deadline = proof.get("expires_at") if isinstance(proof, dict) else None
+                    if isinstance(deadline, (int, float)) and 0 < deadline <= now:
+                        journal.execute(
+                            "UPDATE attempts SET status='expired' WHERE id=? AND status='pending' AND receipt=?",
+                            (key, raw),
+                        )
 
     @staticmethod
     def _record_execution(journal, key, receipt):
@@ -380,6 +398,12 @@ class UniverseStrategy:
         clean = {k: v for k, v in samples.items() if "bars" in v}
         if clean:
             self.evaluate(clean, reports, measured)
+        if getattr(engine,"autonomous_paper",False) and not self.stop.is_set():
+            try:
+                self.revisit_displaced(set(samples),reports,measured)
+            except (OSError,RuntimeError,sqlite3.Error,ValueError,KeyError,Denied):
+                import logging
+                logging.getLogger(__name__).exception("Reexamen de oportunidades temporalmente no disponible")
         regime=getattr(engine,"diversified",None)
         if regime and physical.profile==ASYNC_PAPER:
             at=self.clock()
@@ -417,6 +441,32 @@ class UniverseStrategy:
             physical_forward=self.forward.activity,
             entry_calibration=self.calibration.state,
         )
+
+    def revisit_displaced(self, normal, reports, measured):
+        """Finish the normal market pass first, then resample a displaced, still-live thesis."""
+        from backend.qwen_peer import pretrade_enabled
+        if not pretrade_enabled(self.engine.directory):
+            return
+        rechecks=opportunity_recovery.claim(self.path,self.engine._conn,self.clock(),normal)
+        samples={}
+        for key,(ticket,side,deadline,revision) in rechecks.items():
+            now=self.clock()
+            if self.stop.is_set() or now >= deadline:
+                continue
+            row=self.engine.universe.lookup(key,now)
+            if not row or not row.get("manual_available") or row.get("venue") not in SUPPORTED:
+                continue
+            _,sample=self.sample(row)
+            if "bars" not in sample:
+                continue
+            observed=automatic_id(key,self._bar_hash(key,sample["source"],sample["bars"]),side)
+            if observed!=ticket:
+                opportunity_recovery.forget(self.path,ticket,revision)
+                continue
+            if self.clock()<deadline:
+                samples[key]=dict(sample,recheck_id=ticket,recheck_deadline=deadline,recheck_revision=revision)
+        if samples:
+            self.evaluate(samples,reports,measured)
 
     def audit_measurements(self, measured, samples, reports):
         at = self.clock()
@@ -568,11 +618,15 @@ class UniverseStrategy:
             if len(group) != len(self.pinned):
                 return
         else:
-            # Reductions come first; within a side prioritize edge after all paper costs.
+            # Revisit providers whose physical result is about to expire before ordinary
+            # research. consider() still verifies proposal, direction and input fingerprint.
+            active_providers = set()
+            if proposals and engine.registry.quantum_profile == ASYNC_PAPER:
+                active_providers.update(paper_limits.active_markets(engine.directory, now))
             group = sorted(
                 proposals,
                 key=lambda k: (
-                    not measured.get(k, {}).get("accepted", False),
+                    not (k in active_providers or measured.get(k, {}).get("accepted", False)),
                     proposals[k]["side"] != "sell",
                     -proposals[k]["net"],
                     k,
@@ -623,7 +677,9 @@ class UniverseStrategy:
                         try:
                             s=samples[k]
                             fingerprint=self._bar_hash(k,s["source"],s["bars"])
-                            self.calibration.record(journal,wallet,k,automatic_id(k,fingerprint,"buy"),s,reports[k],admission,now)
+                            from backend.qwen_peer import source_roles
+                            prospect=dict(reports[k],forward_source_roles=source_roles(proposals[k].get("verdict")))
+                            self.calibration.record(journal,wallet,k,automatic_id(k,fingerprint,"buy"),s,prospect,admission,now)
                         except (ValueError,TypeError,KeyError,ArithmeticError) as err:
                             self.forward.failed(err,now)
             except (OSError,ValueError,TypeError,KeyError,ArithmeticError,sqlite3.Error) as err:
@@ -940,6 +996,9 @@ class UniverseStrategy:
         if held is None:
             held = self.engine.market_orders.position_units(key)
         cash = state["cash_chf"]
+        if side=="buy":
+            limits=campaign_limits.allowance(state.get("campaign_exposure"),row["base"],row["venue"])
+            if limits:cash=min(D(str(cash)),D(limits["permitted_cents"])/100)
         risk = state.get("aggregate_risk") or {}
         if side == "buy" and "spendable_chf" in risk and not getattr(self.engine, "autonomous_paper", False):
             cash = min(D(str(cash)), D(str(risk["spendable_chf"])))
@@ -1059,18 +1118,30 @@ class UniverseStrategy:
             physical_state=asset.get("physical_state"),
         )
         request_id = automatic_id(key, fp, side)
+        recheck=sample.get("recheck_id")
+        if recheck and (recheck!=request_id or self.clock()>=sample["recheck_deadline"]):
+            opportunity_recovery.forget(self.path,recheck,sample["recheck_revision"])
+            return dict(report,status="oportunidad_sustituida_o_caducada")
         with closing(sqlite3.connect(self.path)) as db:
             done = db.execute(
                 "SELECT status FROM attempts WHERE id=?", (request_id,)
             ).fetchone()
         if done and done[0] == "executed":
             return dict(report, status="ya_ejecutada")
+        if done:
+            fill=opportunity_recovery.committed_fill(self.engine._conn,request_id,key,side)
+            if fill is not None:
+                with closing(sqlite3.connect(self.path)) as journal,journal:
+                    self._record_execution(journal,request_id,fill)
+                opportunity_recovery.completed(self.path,request_id)
+                return dict(report,status="ya_ejecutada")
         if valid:
             report["decision_job_id"] = asset["physical_job_id"]
             if context.get("comparison_job_id") == report["decision_job_id"]:
                 report["quantity_without_qpu"] = context.get("comparison_quantity",report.get("quantity_before_qpu"))
         ibm_reading = [dict(provider="IBM Quantum", backend=op.get("hardware", {}).get("backend"), job_id=asset["physical_job_id"],
-                            target_pct=asset["physical_target_pct"])] if valid else []
+                            target_pct=asset["physical_target_pct"], input_hash=fp, instrument=key, side=side,
+                            received=asset["physical_known_at"], expires=asset["physical_expires_at"])] if valid else []
         self.record_committee(key, side, state["signal_cycle"], now, context["verdict"], ibm_reading)
         ceiling = asset["max_buy_target_pct"] if valid else 12 if asynchronous else asset.get("local_buy_target_pct", 0)
         if getattr(self.engine, "autonomous_paper", False) and not valid and asynchronous:
@@ -1153,6 +1224,11 @@ class UniverseStrategy:
         deadline = min(
             signal_deadline, datetime.fromisoformat(state["asof"]).timestamp() + 120
         )
+        if recheck:
+            deadline=min(deadline,sample["recheck_deadline"])
+        # Apply the same deadline at preview, authorization and atomic ledger commit.
+        for reading in [*ibm_reading, *readings]:
+            deadline = min(deadline, reading["expires"])
         if side == "buy":
             latest_news = self.engine.registry.news(now=self.clock())
             if not latest_news.get("fresh"):
@@ -1243,34 +1319,107 @@ class UniverseStrategy:
         )
         if valid and not hardware_permission(op, key, at, fp):
             return dict(report, status="caducada")
+        revision=None
         if getattr(self.engine, "autonomous_paper", False):
             from learning.qwen_rules import final_decision, record_decision
             decision = final_decision(key,side,at,order["quantity"],ibm_reading+list(readings or []))
             decision["evidence"]=dict(route="extended",book=book.record(),expires=committee["expires_at"],
                                       edge_pct=order["edge_pct"],roundtrip_cost_pct=order["roundtrip_cost_pct"],
-                                      target_pct=order["target_pct_after_committee"])
-            record_decision(self.engine.directory, request_id, decision)
+                                      target_pct=order["target_pct_after_committee"],
+                                      equity_chf=str(state["equity_chf"]), cash_chf=str(state["cash_chf"]),
+                                      gross_chf=str(preview["gross_chf"]), fee_chf=str(preview["fee_chf"]))
+            if preview.get("campaign_limits") and decision["action"] == "pass":
+                from learning.local_python_cycles import veto
+                if veto(self.engine.directory, key, side, at):
+                    decision.update(action="wait", authority="local_python_forward", rule=key,
+                                    reason="El ensayo local de siete días validó esperar antes de volver a comprar en este mercado.")
+            if preview.get("campaign_limits"):
+                decision["evidence"]["campaign_limits"]=preview["campaign_limits"]
+                committee["campaign_limits"]=preview["campaign_limits"]
+            from backend.qwen_peer import await_pretrade, pretrade_enabled, source_roles
+            decision["evidence"].update(source_roles=source_roles(context["verdict"]),
+                                        signal_cycle=state["signal_cycle"],context_id=fp,base=sample["row"].get("base"))
+            if pretrade_enabled(self.engine.directory):
+                from backend.qwen_peer import proposal_hash
+                revision=proposal_hash(request_id,decision)
+                opportunity_recovery.remember(self.path,request_id,key,side,at,deadline,revision=revision)
+                decision=await_pretrade(self.engine.directory,request_id,decision,self.clock)
+                opportunity_recovery.remember(self.path,request_id,key,side,at,deadline,revision=revision,
+                    seq=(decision.get("pretrade_consensus") or {}).get("seq"))
+                if (decision["action"]!="pass" and (decision.get("pretrade_consensus") or {}).get("status")
+                        not in ("expired","journal_unavailable","unavailable")):
+                    opportunity_recovery.forget(self.path,request_id,revision)
+                if decision["action"] == "pass":
+                    grant=decision["pretrade_consensus"]
+                    committee["expires_at"]=min(committee["expires_at"],grant["expires"])
+                    if self.clock() >= committee["expires_at"]:
+                        opportunity_recovery.before_attempt_outcome(self.path,request_id,decision,self.clock(),
+                            "rejected" if self.clock()>=deadline else "requote",
+                            "La vigencia de la propuesta terminó antes de emitir la orden.")
+                        return dict(report,status="caducada",qwen_final=decision)
+                    if side=="buy" and not self.engine.registry.news(now=self.clock()).get("fresh"):
+                        opportunity_recovery.forget(self.path,request_id,revision)
+                        opportunity_recovery.before_attempt_outcome(self.path,request_id,decision,self.clock(),"rejected",
+                            "La información de noticias caducó antes de ejecutar la compra.")
+                        return dict(report,status="noticias_caducadas",qwen_final=decision)
+                    try:
+                        if not opportunity_recovery.current_ticket(preview,self.clock()):
+                            preview=orders.preview(key,side,order["quantity"],**preview_options)
+                    except Denied as exc:
+                        opportunity_recovery.before_attempt_outcome(self.path,request_id,decision,self.clock(),
+                            opportunity_recovery.denial_state(exc),exc.reason)
+                        if not opportunity_recovery.transient_denial(exc):
+                            opportunity_recovery.forget(self.path,request_id,revision)
+                        raise
+            else:
+                record_decision(self.engine.directory, request_id, decision)
             committee["qwen_final"] = decision
             if decision["action"] != "pass":
-                return dict(report,status="abstencion_paper_validada_qwen",qwen_final=decision)
+                return dict(report,status="abstencion_control_paper",qwen_final=decision)
         job_id = receipt["job_id"] if receipt else None
+        proof = receipt or committee
+        encoded = json.dumps(proof)
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(
-                "INSERT OR IGNORE INTO attempts VALUES(?,?,?,?,?,'pending',?)",
-                (request_id, key, job_id, side, at, json.dumps(receipt or committee)),
+            if not opportunity_recovery.track_attempt(db,request_id,key,job_id,side,at,encoded):
+                if revision is not None:
+                    opportunity_recovery.record_outcome(db,request_id,decision,self.clock(),"superseded",
+                        "El diario ya contiene una revisión posterior o una orden ejecutada para esta señal.")
+                return dict(report,status="propuesta_sustituida_o_ejecutada")
+        # A rejected quote leaves no wallet fill. Preserve the actual reason for the operator.
+        try:
+            execution = orders.execute(
+                key, side, order["quantity"], request_id, preview["quote_id"],
+                quantum_receipt=receipt, committee_receipt=committee,
             )
-        # Idempotency at the shared ledger also covers a crash after its commit.
-        execution = orders.execute(
-            key,
-            side,
-            order["quantity"],
-            request_id,
-            preview["quote_id"],
-            quantum_receipt=receipt,
-            committee_receipt=committee,
-        )
+        except Denied as exc:
+            winner=opportunity_recovery.committed_fill(self.engine._conn,request_id,key,side)
+            if winner is not None:
+                with closing(sqlite3.connect(self.path)) as journal,journal:
+                    self._record_execution(journal,request_id,winner)
+                    grant_of_winner=(winner.get("committee") or (winner.get("quantum") or {}).get("committee") or {}).get("qwen_final") or {}
+                    if revision is not None and (grant_of_winner.get("pretrade_consensus") or {}).get("proposal_hash")!=revision:
+                        opportunity_recovery.record_outcome(journal,request_id,decision,self.clock(),"superseded",
+                            "La cartera confirmó otra revisión de esta misma señal.")
+                opportunity_recovery.completed(self.path,request_id)
+                return dict(report,status="ya_ejecutada")
+            if not opportunity_recovery.transient_denial(exc) and revision is not None:
+                opportunity_recovery.forget(self.path,request_id,revision)
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                failed_at=self.clock()
+                if revision is not None:
+                    opportunity_recovery.record_outcome(db,request_id,decision,failed_at,
+                        opportunity_recovery.denial_state(exc),exc.reason)
+                db.execute(
+                    """UPDATE attempts SET status='rejected',receipt=?
+                       WHERE id=? AND status='pending' AND receipt=?""",
+                    (json.dumps(dict(proof, execution_rejection=dict(at=failed_at, reason=exc.reason))),
+                     request_id, encoded),
+                )
+            raise
         with closing(sqlite3.connect(self.path)) as db, db:
             self._record_execution(db, request_id, execution)
+        opportunity_recovery.completed(self.path,request_id)
         return dict(
             report,
             status="ejecutada",

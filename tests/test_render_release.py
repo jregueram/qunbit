@@ -108,6 +108,8 @@ class Release(unittest.TestCase):
             patch.object(app, "start_if_configured") as connector,
             patch.object(app, "confirm_start", return_value=True) as confirm,
             patch.object(app, "open_panel") as panel,
+            patch.object(app, "shutdown") as shutdown,
+            patch.object(app, "wait_for_shutdown") as wait,
         ):
             app.ROOT = Path(temp)
             origin = app.ROOT / "config/public-origin.txt"
@@ -115,6 +117,8 @@ class Release(unittest.TestCase):
             origin.write_text("")
             app.run([])
             engine.assert_called_once()
+            shutdown.assert_called_once_with()
+            wait.assert_not_called()
             connector.assert_not_called()
             self.assertEqual(panel.call_args.args, (app.LOCAL_ORIGIN,))
             self.assertTrue(panel.call_args.kwargs["local"])
@@ -149,7 +153,10 @@ class Release(unittest.TestCase):
             connector.assert_not_called()
             panel.assert_not_called()
             confirm.reset_mock()
+            shutdown.reset_mock()
             app.run(["--solo-motor"])
+            wait.assert_called_once_with()
+            shutdown.assert_called_once_with()
             engine.assert_called_once()
             connector.assert_called_once()
             confirm.assert_not_called()
@@ -157,7 +164,7 @@ class Release(unittest.TestCase):
             (app.ROOT / "data").mkdir()
             with (
                 patch.dict(os.environ, {"QUNBIT_PUBLIC_ORIGIN": public}),
-                patch.object(app.subprocess, "Popen") as proc,
+                patch.object(app, "spawn") as proc,
             ):
                 app.start_local_process("python", ["-m", "backend.server"])
                 self.assertEqual(

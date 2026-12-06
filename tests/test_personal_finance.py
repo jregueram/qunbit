@@ -85,3 +85,24 @@ class PersonalBookTests(unittest.TestCase):
         self.post("movement",**tx,due_date="2026-12-03")
         posted=self.book.summary(self.owner,"2026-12")["movements"][0]
         self.assertEqual((posted["plan_id"],posted["due_date"]),("rent","2026-12-03"))
+
+    def test_category_spend_reconciles_splits_fees_and_later_reversal_by_currency(self):
+        from decimal import Decimal
+        self.account("eu","EUR","100.00")
+        self.account("jp","JPY","3000")
+        self.post("movement",id="gasto",kind="expense",date="2026-12-02",account="eu",amount="9.99",fee="0.31",
+                  splits=[{"category":"Casa","amount":"4.09"},{"category":"Viajes","amount":"5.90"}])
+        self.post("movement",id="tr",kind="transfer",date="2026-12-02",account="eu",destination="jp",
+                  amount="20.00",received="3000",fee="0.20")
+        self.post("movement",id="ing",kind="income",date="2026-12-03",account="jp",amount="480",fee="2")
+        self.post("reverse",id="gasto",movement="gasto",date="2027-01-03",reason="Reembolsado")
+        dec=self.book.summary(self.owner,"2026-12")
+        jan=self.book.summary(self.owner,"2027-01")
+        for snap in (dec,jan):
+            for code,groups in snap["category_spending"].items():
+                self.assertEqual(sum(Decimal(g["net"]) for g in groups),Decimal(snap["flows"][code]["expense"]))
+        self.assertEqual({g["category"]:g["net"] for g in dec["category_spending"]["EUR"]},
+                         {"Viajes":"5.90","Casa":"4.09","Comisiones":"0.51"})
+        self.assertEqual(dec["category_spending"]["JPY"][0]["net"],"2")
+        self.assertTrue(all(g["entries"][0]["sign"]==-1 for g in jan["category_spending"]["EUR"]))
+        self.assertEqual(self.book.summary(self.owner,"2027-01","2027-01-02")["category_spending"],{})

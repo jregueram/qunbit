@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+from backend.process_lifecycle import spawn, shutdown
 
 from backend.authority import exclusive
 
@@ -33,7 +34,7 @@ def start_if_configured():
     if not python.is_file():
         raise RuntimeError("Instala las dependencias de Qunbit en el PC")
     with (profile / "connector.log").open("a", encoding="utf-8") as log:
-        subprocess.Popen(
+        spawn(
             [str(python), "-m", "infrastructure.render.connector", "run"],
             cwd=ROOT,
             stdin=subprocess.DEVNULL,

@@ -241,6 +241,9 @@ class ForwardStudy:
             key=self.calibration.claim(self.clock())
         if key is None and self.weekly_study is not None:
             key=self.weekly_study.claim(self.clock())
+        if key is None and self.calibration is not None:
+            from learning.team_postseal import claim as claim_postseal
+            key = claim_postseal(self.calibration.path, self.clock())
         if key is not None:
             meta, book = self.quote(key)
             if self.stop.is_set():

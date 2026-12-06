@@ -55,6 +55,9 @@ def enrich(payload, directory):
     present = {row["provider"] for row in payload["inventory"]}
     payload["inventory"].extend(dict(provider=name, technology=tech, adapter="reference_only",
         direct_hardware_adapter=False) for name, tech in REFERENCES.items() if name not in present)
+    if payload.get("opportunity") is None:
+        from engines.quantum.team_evidence import local_reference
+        payload["reference_circuit"] = local_reference()
     from learning.physical_histograms import status
     try:
         payload["physical_learning"] = status(directory)

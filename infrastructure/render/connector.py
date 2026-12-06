@@ -28,20 +28,25 @@ READS = {
     for p in ("config", "me", "state", "stats", "orders", "agents", "news", "watch","markets",
               "learning/evidence", "hybrid/capabilities", "quantum/orchestration", "committee/opportunities", "codex-cycle", "qwen")
 }
-READS.add("/api/personal-finance")
+READS.update(("/api/personal-finance", "/api/community/finance"))
 READS.update("/api/community/" + name for name in ("me", "feed", "ranking"))
 WRITES = {
     "/api/" + p
     for p in ("codex-cycle", "qwen", "export/json", "login", "logout", "control", "paper-fund", "watch", "watch/refresh","market-order/preview","market-order/execute")
 }
-WRITES.add("/api/personal-finance")
+WRITES.update(("/api/personal-finance", "/api/community/finance"))
 WRITES.update(
     "/api/community/" + name
     for name in ("register", "login", "logout", "like", "post", "allocation")
 )
+CONTRIBUTION_ENROLL = "/api/contributions/enroll"
+CONTRIBUTION_WORK = {"/api/contributions/" + name for name in ("claim", "complete", "revoke")}
+READS.add("/api/contributions/report")
+WRITES.add("/api/contributions/report")
+WRITES.update(CONTRIBUTION_WORK | {CONTRIBUTION_ENROLL})
 OPENS_SESSION = {"/api/login", "/api/community/login", "/api/community/register"}
 PHOTO = re.compile(r"/api/(?:news|community)/photo/[a-f0-9]{64}", re.ASCII)
-FINANCE_MONTH = re.compile(r"/api/personal-finance\?month=[0-9]{4}-(?:0[1-9]|1[0-2])", re.ASCII)
+FINANCE_MONTH = re.compile(r"/api/(?:personal-finance|community/finance)\?month=[0-9]{4}-(?:0[1-9]|1[0-2])", re.ASCII)
 MARKET_PAGE = re.compile(r"/api/markets\?page=[1-9][0-9]{0,3}&q=(?:[a-f0-9]{2}){0,96}&category=[a-z_]{1,32}&status=[a-z_]{1,32}(?:&view=(?:assets|products))?",re.ASCII)
 MEMBER_FEED = re.compile(
     r"/api/community/feed\?nickname=[a-z0-9][a-z0-9_]{2,31}", re.ASCII
@@ -159,13 +164,13 @@ def dispatch(message, upstream=UPSTREAM):
         return failure(identifier, 404, "Recurso desconocido")
     if not isinstance(session, str) or (session and not TOKEN.fullmatch(session)):
         return failure(identifier, 401, "Sesión inválida")
-    if path != "/api/config" and path not in OPENS_SESSION and not session:
+    if path != "/api/config" and path not in OPENS_SESSION and path not in CONTRIBUTION_WORK and not session:
         return failure(identifier, 401, "Inicia sesión con tu correo y contraseña")
     host = f"{upstream[0]}:{upstream[1]}"
     headers = {"Host": host, "Accept": "application/json", "Connection": "close"}
-    social = path.startswith("/api/community/")
+    social = path.startswith("/api/community/") or (path == CONTRIBUTION_ENROLL and message.get("member_enroll") is True)
     cookie = "qunbit-community" if social else "qunbit-session"
-    if session:
+    if session and path not in CONTRIBUTION_WORK:
         headers["Cookie"] = f"{cookie}={session}"
     body = None
     if method == "POST":

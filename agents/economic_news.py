@@ -35,6 +35,23 @@ def economic_panel(records, now):
     panel = editorial.decorate(panel, records.get("mundo"), now)
     panel["mundo"] = {**panel["editorial"], "source": "BBC News Mundo"}
     panel["editorial"] = international
+    panel["market_feeds"] = []
+    for kind, (source, _, _) in editorial.MARKET_FEEDS.items():
+        record = records.get(kind)
+        captured = record["timestamp"] if record else None
+        received = (datetime.fromtimestamp(captured, timezone.utc).isoformat()
+                    if captured is not None and captured <= now else None)
+        status = "fresh" if received and now - captured < 3600 else "stale" if received else "unavailable"
+        panel["market_feeds"].append(dict(source=source, status=status, received_at=received))
+        if status != "fresh":
+            continue
+        for article in record["data"]:
+            published = article["published_at"]
+            age = now - datetime.fromisoformat(published).timestamp()
+            if published <= received and 0 <= age < editorial.MARKET_MAX_AGE_S:
+                # Require market relevance in the headline itself on the broader desks.
+                if topics({"title": article["title"]}):
+                    panel["items"].append(dict(article, source=source, received_at=received))
     policy, received = official_record(records, "policy_news", cutoff)
     for row in policy.get("items", []) if isinstance(policy, dict) else policy:
         captured = row.get("captured_at") or row.get("received_at") or received
@@ -51,6 +68,10 @@ def economic_panel(records, now):
     selected = {}
     for article in panel["items"]:
         labels = topics(article)
+        if article["source"].startswith("BBC"):
+            age = now - datetime.fromisoformat(article["published_at"]).timestamp()
+            if not 0 <= age < editorial.MARKET_MAX_AGE_S or not topics({"title": article["title"]}):
+                continue
         if labels:
             selected.setdefault(article["url"], dict(article, economic_topics=labels))
     panel["items"] = sorted(selected.values(), key=lambda row: row["published_at"], reverse=True)

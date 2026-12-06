@@ -30,7 +30,8 @@ class StrictEndpoint(HTTPRedirectHandler):
 
 
 def fetch(url, limit):
-    if url not in (RSS, SEC, editorial.FEED, editorial.SPANISH_FEED, venues.BITSTAMP_BOOK, *FX.values(), *research_sources.ENDPOINTS):
+    if url not in (RSS, SEC, editorial.FEED, editorial.SPANISH_FEED, venues.BITSTAMP_BOOK, *FX.values(),
+                   *research_sources.ENDPOINTS, *(feed[2] for feed in editorial.MARKET_FEEDS.values())):
         raise ValueError("Origen no permitido")
     return read_public(url,limit)
 
@@ -230,7 +231,8 @@ class SourceCache:
                     and v.get("digest") == self.digest(v.get("data"))
                     and isinstance(v.get("timestamp"), (float, int))
                     and math.isfinite(v["timestamp"])
-                    and k in ("financial", "news", "fx", "editorial", "mundo", "fundamentals", "official_macro", "policy_news", "network_activity")
+                    and k in ("financial", "news", "fx", "editorial", "mundo", "fundamentals",
+                              "official_macro", "policy_news", "network_activity", *editorial.MARKET_FEEDS)
                 }
             except OSError, ValueError, TypeError, AttributeError:
                 pass
@@ -261,6 +263,7 @@ class SourceCache:
             ("news", NEWS_REFRESH_S),
             ("editorial", 900),
             ("mundo", 900),
+            *((kind, 900) for kind in editorial.MARKET_FEEDS),
             ("fx", 14400),
             ("financial", 7 * 86400),
             ("fundamentals", 86400),
@@ -285,6 +288,9 @@ class SourceCache:
                     result=editorial.parse(self.transport(editorial.FEED,500_000))
                 elif kind=="mundo":
                     result=editorial.parse(self.transport(editorial.SPANISH_FEED,500_000),"es")
+                elif kind in editorial.MARKET_FEEDS:
+                    _, domain, url = editorial.MARKET_FEEDS[kind]
+                    result = editorial.parse(self.transport(url, 500_000), domain=domain)
                 elif kind == "financial":
                     result = filings(self.transport(SEC, 12_000_000))
                 elif kind == "fundamentals":

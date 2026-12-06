@@ -39,10 +39,11 @@ def final_decision(market, side, at, quantity, readings, *, eligible_scope=True)
     blocked = side == "buy" and venue is not None and market.partition(":")[0] == venue
     return dict(action="wait" if blocked else "pass", market=market,side=side,quantity=str(quantity),
                 at=at,rule=venue,authority="validated_rule",physical=[
-                    {k:r[k] for k in ("provider","job_id","backend","target_pct","expires") if k in r}
+                    {k:r[k] for k in ("provider","job_id","backend","target_pct","expires","received","instrument","side","input_hash") if k in r}
                     for r in readings],
                 reason="La regla validada aconseja esperar antes de comprar en esta plaza." if blocked else
-                       "La propuesta del motor supera los controles y ninguna regla validada de Qwen pide detenerla.")
+                       "La cantidad propuesta respeta los límites de los procesadores cuánticos que han respondido a tiempo y supera los controles del motor." if readings else
+                       "La propuesta cumple los controles de la cartera simulada. Las reglas vigentes permiten seguir con la revisión del precio.")
 
 
 def record_decision(directory, key, decision):
@@ -53,7 +54,10 @@ def record_decision(directory, key, decision):
             db.execute("CREATE TABLE IF NOT EXISTS decision_history(id TEXT,at REAL NOT NULL,body TEXT NOT NULL,UNIQUE(id,at,body))")
             db.execute("INSERT OR IGNORE INTO decision_history SELECT id,at,body FROM decisions")
         db.execute("INSERT OR IGNORE INTO decision_history VALUES(?,?,?)",(key,decision["at"],json.dumps(decision,ensure_ascii=False)))
-        db.execute("INSERT OR REPLACE INTO decisions VALUES(?,?,?)",(key,decision["at"],json.dumps(decision,ensure_ascii=False)))
+        from paper_trading.opportunity_recovery import can_set_decision
+        raw=json.dumps(decision,ensure_ascii=False)
+        if can_set_decision(db,key,decision,raw):
+            db.execute("INSERT OR REPLACE INTO decisions VALUES(?,?,?)",(key,decision["at"],raw))
 
 
 def margin(route, provider, now):

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+from backend.process_lifecycle import spawn, shutdown
 import threading
 import time
 
@@ -116,6 +117,9 @@ def resume(root, python):
         running = rank_active if ranking else active
         guard = private / "arranque" if ranking else private
         try:
+            if module == "scripts.morning_paper" and (private / "cohorts").is_dir():
+                from scripts.morning_paper import observation_directory
+                database = observation_directory(data) / database.name
             if not has_cut(database, table, allow_empty=ranking and (private / "enabled").is_file()):
                 continue
             with ExitStack() as locks:
@@ -142,7 +146,7 @@ def resume(root, python):
                     outcomes[module] = "activo"
                     continue
                 with (private / "arranque-observador.log").open("a", encoding="utf-8") as log:
-                    child = subprocess.Popen([str(python), "-m", module, *arguments],
+                    child = spawn([str(python), "-m", module, *arguments],
                                              cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
                 threading.Thread(target=child.wait, daemon=True).start()
@@ -162,7 +166,7 @@ def resume(root, python):
                     outcomes[module] = "arrancando"
         except RuntimeError:
             outcomes[module] = "otro arranque en curso"
-        except (OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+        except (OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
             outcomes[module] = type(exc).__name__
             if private.is_dir():
                 try:

@@ -158,6 +158,14 @@ class PairedEntries:
             ),
         )
 
+        if self.table=="entry_probes" and first and can_enter:
+            try:
+                from learning.team_forward import freeze
+                freeze(db,self.path.parent,signal,key,when,units,gross,fee,report)
+            except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,ArithmeticError):
+                import logging
+                logging.getLogger(__name__).exception("No se pudo sellar la comparación del comité paper")
+
     def pending(self, db, now):
         return {
             r[0]
@@ -259,6 +267,23 @@ class EntryCalibration(PairedEntries):
         self.state = admission_state({})
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript(SCHEMA)
+            from learning.team_postseal import install
+            install(db)
+
+    def pending(self, db, now):
+        result = super().pending(db, now)
+        marks = db.execute("""SELECT DISTINCT market FROM team_forward_books WHERE marked IS NULL
+                              AND sealed<? AND deadline>=?""", (now, now))
+        return result.union(row[0] for row in marks)
+
+    def observe(self, db, key, meta, book, now):
+        super().observe(db, key, meta, book, now)
+        from learning.team_postseal import observe
+        try:
+            observe(db, self.wallet, key, meta, book, now)
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError, Denied):
+            import logging
+            logging.getLogger(__name__).exception("Optional post-decision entry observation failed")
 
     def published(self, now):
         """One read of the most recent policy already published at execution time."""

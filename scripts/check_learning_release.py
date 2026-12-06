@@ -58,7 +58,7 @@ def verify(port, release, login=None):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port",type=int,default=8765)
-    parser.add_argument("--release",default="1.1.0-beta.8")
+    parser.add_argument("--release",default="2.0.0-beta.22")
     parser.add_argument("--login",action="store_true",help="Verificar además la lectura con una sesión temporal")
     args=parser.parse_args()
     def prompt():

@@ -300,6 +300,8 @@ class PersonalFinance:
         accounts=groups["account"]
         balances={a["id"]:Decimal(a["opening"]) for a in accounts if a["date"]<=cutoff}
         flows={}
+        weeks={}
+        category_lines={}
         reconciled={r["id"]:r["status"] for r in groups["reconcile"]}
         for movement in groups["movement"]:
             movement["reconciliation"]=reconciled.get(movement["id"],"pending")
@@ -336,14 +338,37 @@ class PersonalFinance:
             if m["kind"]=="transfer" and m["date"]>confirmed_dates.get(m["destination"],""):
                 balances[m["destination"]]+=sign*Decimal(m["received"])
             if m["date"].startswith(month):
-                flow=flows.setdefault(currency,dict(income=money("0",currency),expense=money("0",currency)))
-                if m["kind"]!="transfer":
-                    flow[m["kind"]]+=amount
-                flow["expense"]+=fee
+                def empty_flow():
+                    return dict(income=money("0",currency),expense=money("0",currency))
+                breakdown=category_lines.setdefault(currency,{})
+                def add_line(label,value,part):
+                    group=breakdown.setdefault(label,{"net":Decimal(0),"entries":[]})
+                    group["net"]+=value
+                    group["entries"].append(dict(id=m["id"],date=m["date"],sign=sign,amount=str(value),part=part))
+                if m["kind"]=="expense":
+                    portions=m.get("splits") or [{"category":m.get("category"),"amount":m["amount"]}]
+                    for portion in portions:
+                        add_line(portion.get("category") or "Otros",sign*Decimal(portion["amount"]),"expense")
+                if fee:
+                    add_line("Comisiones",fee,"fee")
+                flow=flows.setdefault(currency,empty_flow())
+                week=(int(m["date"][-2:])-1)//7
+                weekly=weeks.setdefault(currency,{}).setdefault(week,empty_flow())
+                for bucket in (flow,weekly):
+                    if m["kind"]!="transfer":
+                        bucket[m["kind"]]+=amount
+                    bucket["expense"]+=fee
         visible={a["id"]:a for a in accounts if a["id"] in balances}
         visible.update(statement_accounts)
         return dict(month=month,accounts=[dict(a,balance=str(balances[key])) for key,a in visible.items()],
                     flows={c:{k:str(v) for k,v in values.items()} for c,values in flows.items()},
+                    category_spending={c:[dict(category=label,net=str(group["net"]),
+                                               entries=sorted(group["entries"],key=lambda entry:entry["date"],reverse=True))
+                                          for label,group in sorted(categories.items(),key=lambda item:(-item[1]["net"],item[0]))]
+                                       for c,categories in category_lines.items() if categories},
+                    weekly_flows={c:{w:{k:str(v) for k,v in totals.items()} for w,totals in blocks.items()}
+                                  for c,blocks in weeks.items()},
+                    net_flow={c:str(t["income"]-t["expense"]) for c,t in flows.items()},
                     movements=sorted([dict(m,sign=sign) for m,sign in entries if m["date"]<=cutoff],key=lambda m:m["date"],reverse=True),
                     reversals=[r for r in groups["reverse"] if r["date"]<=cutoff],
                     alert_preferences={**ALERT_DEFAULTS,**next(iter(groups["alert_preferences"]),{})},

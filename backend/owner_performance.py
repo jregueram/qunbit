@@ -222,8 +222,11 @@ def build(directory, samples, versions, incident):
     }
 
 
-def publish(directory, samples, versions, incident):
-    folder = directory / "morning-monitor"
+def publish(directory, samples, versions, incident, *, folder=None):
+    base = directory / "morning-monitor"
+    folder = base if folder is None else folder
+    if folder != base and (folder.parent != base / "cohorts" or folder.name != samples[0][1]["owner"][:16]):
+        raise ValueError("La publicacion corresponde a otra cohorte")
     value = build(directory, samples, versions, incident)
     with tempfile.NamedTemporaryFile(
         "w",
@@ -244,6 +247,17 @@ def publish(directory, samples, versions, incident):
             raise
     try:
         os.replace(temp, folder / FILE)
+        if (base / "cohorts").is_dir():
+            pointer = base / "active-cohort.txt"
+            name = "legacy" if folder == base else folder.name
+            if not pointer.exists() or pointer.read_text(encoding="ascii").strip() != name:
+                with tempfile.NamedTemporaryFile("w", encoding="ascii", dir=base, delete=False) as handle:
+                    handle.write(name)
+                    marker = Path(handle.name)
+                try:
+                    os.replace(marker, pointer)
+                finally:
+                    marker.unlink(missing_ok=True)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -258,12 +272,19 @@ class PrivatePerformance:
     def get(self):
         try:
             with self.lock:
-                st = self.path.stat()
-                key = st.st_ino, st.st_mtime_ns, st.st_size
+                path = self.path
+                if (path.parent / "cohorts").is_dir():
+                    name = (path.parent / "active-cohort.txt").read_text(encoding="ascii").strip()
+                    if name != "legacy":
+                        if len(name) != 16 or any(c not in "0123456789abcdef" for c in name):
+                            return {"status": "unavailable"}
+                        path = path.parent / "cohorts" / name / FILE
+                st = path.stat()
+                key = path, st.st_ino, st.st_mtime_ns, st.st_size
                 if not 0 < st.st_size <= MAX_BYTES:
                     return {"status": "unavailable"}
                 if self.key != key:
-                    with self.path.open("rb") as file:
+                    with path.open("rb") as file:
                         raw = file.read(MAX_BYTES + 1)
                     if len(raw) > MAX_BYTES:
                         return {"status": "unavailable"}

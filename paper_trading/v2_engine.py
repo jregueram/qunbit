@@ -18,6 +18,7 @@ from backend.identity import Denied
 from agents.quantum_allocation import ALGORITHM, BACKEND, buy_cap
 from engines.quantum.physical import REQUIRED, ASYNC_PAPER, bar_hash, hardware_permission, initial
 from engines.quantum import belenos_decision, paper_limits
+from paper_trading import campaign_limits, qwen_execution
 from paper_trading import v2_history, v2_bars, v2_liquidity
 from paper_trading import market_orders, portfolio_risk, weekly_budget
 from paper_trading.core_qpu_study import CoreStudy
@@ -112,14 +113,23 @@ class Engine:
             v2_bars.migrate(db)
             v2_liquidity.migrate(db)
             if db.execute("SELECT id FROM portfolio").fetchone() is None:
+                seed_file=self.directory/"paper-campaign-seed.json"
+                campaign=json.loads(seed_file.read_text(encoding="utf-8")) if seed_file.is_file() else {}
+                capital=campaign.get("initial_chf_cents",1_000_000)
+                cycle_floor=campaign.get("previous_cycle",0)
+                if type(capital) is not int or not 1<=capital<=10**12 or type(cycle_floor) is not int or not 0<=cycle_floor<2**62:
+                    raise ValueError("Invalid paper campaign genesis")
+                if cycle_floor:
+                    db.execute("CREATE TABLE paper_campaign(previous_cycle INTEGER NOT NULL)")
+                    db.execute("INSERT INTO paper_campaign VALUES(?)",(cycle_floor,))
                 db.executemany(
                     "INSERT INTO wallet VALUES(?,?)",
-                    [(a, 1_000_000 if a == "CHF" else 0) for a in ASSETS],
+                    [(a, capital if a == "CHF" else 0) for a in ASSETS],
                 )
-                db.execute("INSERT INTO portfolio VALUES(1,0,1000000,'',1000000,'')")
+                db.execute("INSERT INTO portfolio VALUES(1,0,?,'',?,'')",(capital,capital))
                 db.execute(
-                    "INSERT INTO funding VALUES('genesis','CHF',1000000,1000000,?)",
-                    (stamp(self.clock()),),
+                    "INSERT INTO funding VALUES('genesis','CHF',?,?,?)",
+                    (capital,capital,stamp(self.clock())),
                 )
         self.core_study = CoreStudy(self.db,self.clock)
 
@@ -378,6 +388,8 @@ class Engine:
                 previous = db.execute("SELECT max(id) FROM cycles").fetchone()[0] or 0
                 if previous != (last["id"] if last else 0):
                     raise RuntimeError("Conflicto de autoridad")
+                if last is None and db.execute("SELECT 1 FROM sqlite_master WHERE name='paper_campaign'").fetchone():
+                    previous=db.execute("SELECT previous_cycle FROM paper_campaign").fetchone()[0]
                 number = previous + 1
                 account = dict(
                     db.execute("SELECT * FROM portfolio WHERE id=1").fetchone()
@@ -633,6 +645,9 @@ class Engine:
                             cash_budget=cash_budget,
                             weekly_cap=weekly_cap,
                             crypto_cap=crypto_cap,
+                            review_fingerprint=fingerprint or bar_hash(a,bar_source,series,autonomous=self.autonomous_paper),
+                            review_expires=signal_at+MAX_SIGNAL_AGE,
+                            source_committee=verdict, signal_cycle=signal_cycle,
                             final_readings=list(readings or [])+([{"provider":"IBM Quantum","job_id":proposed["physical_job_id"],"target_pct":physical_target,"expires":proposed.get("physical_expires_at")}]
                                 if real and proposed.get("physical_job_id") else []),
                         )
@@ -653,6 +668,10 @@ class Engine:
                     retries[a] = None
                     if allocation and allocation.get("target_fraction") is None and intent in ("buy", "sell"):
                         retries[a] = now + 5
+                    if decisions[a]=="propuesta_requiere_nueva_revision":
+                        retry_at=self.clock()+2
+                        if retry_at < signal_at+MAX_SIGNAL_AGE and books[a].current(retry_at):
+                            retries[a]=retry_at
                     if decisions[a] == "rotation_limit":
                         last_fill = db.execute("SELECT at FROM fills WHERE asset=? ORDER BY id DESC LIMIT 1", (a,)).fetchone()
                         retries[a] = last_fill["at"] + 15
@@ -951,12 +970,17 @@ class Engine:
         marks,
         account,
         target_fraction,
-        *, dry_run=False, cash_budget=None, weekly_cap=None, crypto_cap=None, final_readings=(),
+        *, dry_run=False, cash_budget=None, weekly_cap=None, crypto_cap=None, final_readings=(), review_fingerprint=None, review_expires=None, source_committee=None, signal_cycle=None,
     ):
         if signal not in ("buy", "sell"):
             return "hold"
         equity = self._equity(holdings, marks)
         holding = holdings[asset]
+        limits=None
+        if signal=="buy":
+            limits=campaign_limits.allowance(campaign_limits.snapshot(db,holdings,marks,equity),asset,"kraken")
+            if limits:
+                cash_budget=min(holdings["CHF"] if cash_budget is None else cash_budget,limits["permitted_cents"])
         plan = size_order(
             book,
             signal,
@@ -972,6 +996,10 @@ class Engine:
         if plan.reason:
             return plan.reason
         qty, price, gross, fee = plan.qty, plan.price, plan.gross, plan.fee
+        if limits:
+            limits["order_cost_cents"]=gross+fee
+            if gross+fee>limits["permitted_cents"]:
+                return "campaign_concentration"
         side_mark = (
             (book.ask, book.ask_size, book.ask_at)
             if signal == "buy"
@@ -1041,9 +1069,38 @@ class Engine:
             decision=final_decision("kraken:"+PAIRS[asset],signal,now,str(D(qty)/SCALE),final_readings,eligible_scope=False)
             decision["evidence"]=dict(route="core",book=book.record(),target_fraction=str(target_fraction),
                                       price=str(price),gross_chf_cents=gross,fee_chf_cents=fee)
-            record_decision(self.directory,f"core/{asset}/{cycle}/{signal}",decision)
+            if limits:decision["evidence"]["campaign_limits"]=limits
+            ledger_id=f"core/{asset}/{cycle}/{signal}"
+            from backend.qwen_peer import pretrade_enabled, source_roles, await_pretrade
+            if decision["action"] == "pass" and pretrade_enabled(self.directory):
+                decision["evidence"].update(bar_hash=review_fingerprint,context_id=review_fingerprint,
+                    source_roles=source_roles(source_committee),signal_cycle=signal_cycle,base=asset,expires=review_expires)
+                decision=await_pretrade(self.directory,ledger_id+"/proposal",decision,self.clock)
+                if decision["action"] != "pass":
+                    if (decision.get("pretrade_consensus") or {}).get("status")=="expired":
+                        return "propuesta_requiere_nueva_revision"
+                    return "abstencion_control_paper"
+                at_commit=self.clock()
+                if not (book.current(at_commit) and (review_expires is None or at_commit < review_expires)
+                        and qwen_execution.current(decision,"kraken:"+PAIRS[asset],signal,str(D(qty)/SCALE),
+                                                   gross,fee,at_commit)):
+                    return "propuesta_requiere_nueva_revision"
+                proof=decision["pretrade_consensus"]
+                if not qwen_execution.journal_matches(self.directory,proof["request_id"],decision):
+                    return "autorizacion_no_verificada"
+                at_commit=self.clock()
+                if not (book.current(at_commit) and at_commit < proof["expires"]
+                        and (review_expires is None or at_commit < review_expires)):
+                    return "propuesta_requiere_nueva_revision"
+                # Activity joins by the fill timestamp. Keep the original proposal time separately.
+                now=at_commit
+                decision=dict(decision,proposed_at=decision["at"],at=now)
+            elif decision["action"] != "pass" and pretrade_enabled(self.directory):
+                from backend.qwen_peer import previous_veto
+                decision=previous_veto(ledger_id,decision)
+            record_decision(self.directory,ledger_id,decision)
             if decision["action"] != "pass":
-                return "abstencion_paper_validada_qwen"
+                return "abstencion_control_paper"
         db.execute(
             "INSERT INTO fills(cycle,asset,side,units,price,gross,fee,at,book_key) VALUES(?,?,?,?,?,?,?,?,?)",
             (cycle, asset, signal, qty, str(price), gross, fee, now, key),
@@ -1266,6 +1323,7 @@ class Engine:
                 "cycle": row["id"] if row else 0,
                 "cash_chf": holdings["CHF"] / 100,
                 "equity_chf": equity / 100,
+                "campaign_exposure":campaign_limits.snapshot(db,holdings,prices,equity),
                 "pnl_chf": (equity - capital) / 100,
                 "fees_chf": fees / 100,
                 "fill_count": fills,
@@ -1362,9 +1420,7 @@ class Engine:
 
     def stats(self):
         with self._conn() as db:
-            rows = db.execute(
-                "SELECT at,equity FROM cycles ORDER BY id DESC LIMIT 500"
-            ).fetchall()
+            rows = v2_history.equity_series(db)
             counts = {a: {"asset": a, "buys": 0, "sells": 0} for a in PAIRS}
             for a, side, n in db.execute(
                 "SELECT asset,side,count(*) FROM fills GROUP BY asset,side"
@@ -1377,15 +1433,6 @@ class Engine:
                 counts.setdefault(a,{"asset":a,"buys":0,"sells":0})[kind]+=n
                 lifetime[kind]+=n
                 lifetime["fills"]+=n
-            if (
-                db.execute(
-                    "SELECT COUNT(*) FROM (SELECT 1 FROM history WHERE bucket>=0 LIMIT 61)"
-                ).fetchone()[0]
-                > 60
-            ):
-                rows = db.execute(
-                    "SELECT last_at,last_equity FROM history WHERE bucket>=0 ORDER BY last_at DESC LIMIT 500"
-                ).fetchall()
             now = self.clock()
             first = db.execute(
                 "SELECT min(first_at) FROM history WHERE bucket=-1 HAVING count(*)>0"
@@ -1438,7 +1485,7 @@ class Engine:
             )
         return {
             "equity": [
-                {"at": stamp(t), "value_chf": v / 100} for t, v in reversed(rows)
+                {"at": stamp(t), "value_chf": v / 100} for t, v in rows
             ],
             "allocation": [
                 {"asset": b["asset"], "value_chf": b["value_chf"]}

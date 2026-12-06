@@ -12,6 +12,12 @@ from xml.etree import ElementTree
 FEED = "https://feeds.bbci.co.uk/news/business/rss.xml"
 SPANISH_FEED = "https://feeds.bbci.co.uk/mundo/rss.xml"
 SOURCE = "BBC News Business"
+MARKET_FEEDS = {
+    "economy_guardian": ("The Guardian", "www.theguardian.com", "https://www.theguardian.com/business/economics/rss"),
+    "economy_le_monde": ("Le Monde", "www.lemonde.fr", "https://www.lemonde.fr/en/economy/rss_full.xml"),
+    "markets_coindesk": ("CoinDesk", "www.coindesk.com", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+}
+MARKET_MAX_AGE_S = 24 * 3600
 MEDIA = "{http://search.yahoo.com/mrss/}"
 
 
@@ -31,7 +37,7 @@ def photo_id(url):
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
-def parse(raw, language="en"):
+def parse(raw, language="en", *, domain=None):
     records = []
     seen = set()
     for elem in ElementTree.fromstring(raw).findall("channel/item")[:40]:
@@ -39,9 +45,10 @@ def parse(raw, language="en"):
             parts = urlsplit((elem.findtext("link") or "").strip())
             if (
                 parts.scheme != "https"
-                or parts.netloc not in ("www.bbc.com", "www.bbc.co.uk")
-                or not parts.path.startswith(
-                    "/mundo/" if language == "es" else "/news/"
+                or not (
+                    parts.netloc == domain if domain else
+                    parts.netloc in ("www.bbc.com", "www.bbc.co.uk")
+                    and parts.path.startswith("/mundo/" if language == "es" else "/news/")
                 )
             ):
                 continue

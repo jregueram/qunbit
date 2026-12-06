@@ -73,6 +73,51 @@ class MarketOrderTests(unittest.TestCase):
             with self.engine._conn() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM market_quotes").fetchone()[0],0)
 
+    def test_books_must_be_current_on_both_legs_after_small_clock_lead(self):
+        from types import SimpleNamespace
+        from paper_trading.market_orders import MarketOrders
+        from paper_trading.valuation_marks import StaleValuationInput
+
+        self.engine.universe = SimpleNamespace(lookup=lambda key, now: (
+            {**self.row, "manual_available": True} if key == self.key else None
+        ))
+        orders = MarketOrders(self.engine)
+        start = self.feed.now
+        def depth(at):
+            return Book(D(1), D(1), D(100), D(100), at, at, start)
+
+        for native_offset, fx_offset, advance, expected_wait, allowed in (
+            (0.5, 0, True, 0.5, True),
+            (0, 0.75, True, 0.75, True),
+            (0.5, 0, False, 0.5, False),
+            (0.5, -59.75, True, None, False),
+            (1.5, 0, True, None, False),
+            (-90, 0, True, None, False),
+        ):
+            with self.subTest(native=native_offset, fx=fx_offset, advance=advance):
+                self.feed.now = start
+                def wait(seconds):
+                    if advance:
+                        self.feed.now += seconds
+
+                def observed(venue, symbol):
+                    return depth(start + (fx_offset if venue == "kraken" else native_offset))
+
+                with patch.object(orders.stop_event, "wait", side_effect=wait) as sleeper, \
+                     patch("paper_trading.market_orders.market_book", side_effect=observed):
+                    if allowed:
+                        meta, book = orders.quote_book(self.key)
+                        self.assertTrue(book.current(self.feed.now))
+                        self.assertEqual(meta["native_depth"]["bid_at"], start + native_offset)
+                        self.assertEqual(meta["fx_depth"]["bid_at"], start + fx_offset)
+                    else:
+                        with self.assertRaises(StaleValuationInput):
+                            orders.quote_book(self.key)
+                if expected_wait is None:
+                    sleeper.assert_not_called()
+                else:
+                    sleeper.assert_called_once_with(expected_wait)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -191,6 +236,42 @@ class MarketOrderTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.orders.preview(self.key, "buy", "10")
         self.assertEqual(self.engine.state()["fill_count"], 0)
+
+    def test_extended_ledger_requires_matching_pretrade_and_rechecks_fees(self):
+        from learning.qwen_rules import record_decision
+        self.engine.registry.quantum_profile="committee_async_qpu"
+        self.engine.autonomous_paper=True
+        (self.engine.directory/"qwen-pretrade.json").write_text("{}")
+        tag="committee-fixture-1"
+        now=self.feed.now
+        review=dict(asset=self.key,side="buy",veto=False,factor=1,applied=9,
+                    profile="committee_async_qpu",signal_cycle=11,decision_at=now,
+                    expires_at=now+60,quantum_status="sin_dictamen_qpu")
+        quote=self.orders.preview(self.key,"buy","10",automatic=True)
+        def execute():
+            return self.orders.execute(self.key,"buy","10",tag,quote["quote_id"],committee_receipt=review)
+        with self.assertRaises(Denied):
+            execute()
+        from backend.qwen_peer import await_pretrade
+        proposal=dict(market=self.key,side="buy",quantity="10",action="pass",at=now,
+                      evidence=dict(route="extended",expires=now+50,gross_chf=str(quote["gross_chf"]),fee_chf="0"))
+        # A native grant at zero fee still cannot cover the higher fee at commit time.
+        low_fee=await_pretrade(self.engine.directory,tag,proposal,lambda:self.feed.now)
+        review["qwen_final"]=low_fee
+        with self.assertRaises(Denied):execute()
+        proposal["evidence"]=dict(proposal["evidence"],fee_chf=str(quote["fee_chf"]))
+        altered=dict(low_fee,evidence=proposal["evidence"])
+        review["qwen_final"]=altered
+        record_decision(self.engine.directory,tag,altered)
+        with self.assertRaises(Denied):execute()
+        decision=await_pretrade(self.engine.directory,tag,proposal,lambda:self.feed.now)
+        review["qwen_final"]=decision
+        self.feed.now+=26
+        with self.assertRaises(Denied):execute()
+        quote=self.orders.preview(self.key,"buy","10",automatic=True)
+        result=execute()
+        self.assertEqual(result["origin"],"automatic")
+        self.assertEqual(result["committee"]["qwen_final"],decision)
 
     def test_async_committee_profile_and_physical_zero(self):
         self.engine.registry.quantum_profile = "committee_async_qpu"

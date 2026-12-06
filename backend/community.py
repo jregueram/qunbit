@@ -32,6 +32,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS investors(id INTEGER PRIMARY KEY,email TEXT NOT NULL UNIQUE,
  nickname TEXT NOT NULL UNIQUE,salt BLOB NOT NULL,verifier BLOB NOT NULL,joined REAL NOT NULL,
  cash INTEGER NOT NULL DEFAULT 10000 CHECK(cash>=0),asset TEXT,units INTEGER NOT NULL DEFAULT 0 CHECK(units>=0));
+CREATE TABLE IF NOT EXISTS member_spaces(investor INTEGER PRIMARY KEY REFERENCES investors(id),
+ space TEXT NOT NULL UNIQUE DEFAULT(lower(hex(randomblob(16)))), private INTEGER NOT NULL CHECK(private IN (0,1)));
 CREATE TABLE IF NOT EXISTS sessions(handle TEXT PRIMARY KEY,investor INTEGER NOT NULL REFERENCES investors(id),expires REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 CREATE TABLE IF NOT EXISTS images(hash TEXT PRIMARY KEY,body BLOB NOT NULL);
@@ -136,9 +138,9 @@ class Community:
         )
         return raw
 
-    def register(self, email, nickname, password, *, remember=None):
+    def register(self, email, nickname, password, *, remember=None, private=False):
         email = email_address(email)
-        nick = username(nickname)
+        nick = "privado_" + secrets.token_hex(10) if private else username(nickname)
         if not nick or not isinstance(password, str) or not 12 <= len(password) <= 128:
             raise Denied(
                 400,
@@ -152,6 +154,7 @@ class Community:
                     "INSERT INTO investors(email,nickname,salt,verifier,joined) VALUES(?,?,?,?,?)",
                     (email, nick, salt, verifier, self.clock()),
                 ).lastrowid
+                db.execute("INSERT INTO member_spaces(investor,private) VALUES(?,?)", (investor, int(private)))
             except sqlite3.IntegrityError as exc:
                 raise Denied(409, "Ese correo o alias ya está registrado") from exc
             return self.issue(db, investor, remember)
@@ -175,13 +178,23 @@ class Community:
             raise Denied(401, "Accede a tu perfil de inversor")
         with self.db() as db:
             user = db.execute(
-                """SELECT i.id,i.nickname,i.joined,i.cash,i.asset,i.units FROM sessions s
-                JOIN investors i ON i.id=s.investor WHERE s.handle=? AND s.expires>?""",
+                """SELECT i.id,i.nickname,i.joined,i.cash,i.asset,i.units,ms.space,
+                COALESCE(ms.private,0) AS private FROM sessions s
+                JOIN investors i ON i.id=s.investor LEFT JOIN member_spaces ms ON ms.investor=i.id WHERE s.handle=? AND s.expires>?""",
                 (digest(session), self.clock()),
             ).fetchone()
         if user is None:
             raise Denied(401, "Accede a tu perfil de inversor")
         return user
+
+    def workspace(self, user):
+        if user["space"]:
+            return user["space"]
+        # Existing community profiles acquire a stable private workspace on first use.
+        with self.db(True) as db:
+            db.execute("INSERT INTO member_spaces(investor,private) VALUES(?,0) ON CONFLICT(investor) DO NOTHING",
+                       (user["id"],))
+            return db.execute("SELECT space FROM member_spaces WHERE investor=?", (user["id"],)).fetchone()[0]
 
     def me(self, user):
         with self.db() as db:
@@ -262,7 +275,8 @@ class Community:
                 (SELECT count(*) FROM likes l WHERE l.post=p.id) AS likes,
                 EXISTS(SELECT 1 FROM likes l WHERE l.post=p.id AND l.investor=?) AS liked
                 FROM posts p JOIN investors i ON i.id=p.investor
-                WHERE (? IS NULL OR i.nickname=?) ORDER BY p.id DESC LIMIT 50""",
+                WHERE NOT EXISTS (SELECT 1 FROM member_spaces m WHERE m.investor=i.id AND m.private=1)
+                AND (? IS NULL OR i.nickname=?) ORDER BY p.id DESC LIMIT 50""",
                 (user["id"], nickname, nickname),
             ).fetchall()
         return {
@@ -357,7 +371,8 @@ class Community:
         )
         with self.db() as db:
             rows = db.execute(
-                "SELECT nickname,joined,cash,asset,units FROM investors"
+                """SELECT nickname,joined,cash,asset,units FROM investors i
+                   WHERE NOT EXISTS (SELECT 1 FROM member_spaces m WHERE m.investor=i.id AND m.private=1)"""
             ).fetchall()
         items = []
         for row in rows:
@@ -522,6 +537,8 @@ class Community:
             )
             if route == "register" and set(body) == {"nickname", "password", "email"}:
                 issued = self.register(**body, remember=remember)
+            elif route == "register" and set(body) == {"email", "password"}:
+                issued = self.register(body["email"], None, body["password"], remember=remember, private=True)
             elif route == "login" and set(body) == {"password", "email"}:
                 issued = self.login(**body, remember=remember)
             else:
@@ -531,6 +548,11 @@ class Community:
             return response
         user = self.user(token)
         app.budget.take("community/" + str(user["id"]), 180)
+        if route == "finance":
+            from backend.member_finance import handle
+            return handle(app, user, req, body)
+        if user["private"] and req.method == "POST" and route in {"post", "like"}:
+            raise Denied(403, "La publicación social requiere un perfil de comunidad.")
         if req.method == "GET":
             if route == "me":
                 return app.json(self.me(user))

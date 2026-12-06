@@ -104,11 +104,16 @@ def wallet_marks(db, books, now):
         yield key, units, value(units, price), fresh
 
 
-def account(db, clock):
-    db.execute("BEGIN")
+def ledger_owner(db):
     genesis = db.execute("SELECT id,asset,units,value_cents,at FROM funding WHERE id='genesis'").fetchone()
     if not genesis:
         raise ValueError("La autoridad no tiene la aportación inicial registrada")
+    return hashlib.sha256(json.dumps(list(genesis)).encode()).hexdigest()
+
+
+def account(db, clock):
+    db.execute("BEGIN")
+    owner = ledger_owner(db)
     now = clock()
     cycle = db.execute("SELECT id,at,books FROM cycles ORDER BY id DESC LIMIT 1").fetchone()
     if not cycle:
@@ -128,26 +133,57 @@ def account(db, clock):
     result = dict(at=now, cycle=cycle["id"], cycle_at=cycle["at"], equity=equity,
                   held=held, stale=stale, stale_value=stale_value, missing=missing,
                   capital=db.execute("SELECT SUM(value_cents) FROM funding").fetchone()[0],
-                  owner=hashlib.sha256(json.dumps(list(genesis)).encode()).hexdigest())
+                  owner=owner)
     for table, ident, alias in (("fills", "id", "core"), ("market_fills", "rowid", "extended")):
         seq, n, fees = db.execute(f"SELECT coalesce(max({ident}),0),count(*),coalesce(sum(fee),0) FROM {table}").fetchone()
         result[alias], result[alias + "_n"], result[alias + "_fees"] = seq, n, fees
     return result
 
 
+def observation_directory(directory):
+    """Resolve an immutable account anchor, preserving reports from earlier ledgers."""
+    directory = Path(directory).resolve()
+    legacy = directory / "morning-monitor"
+    old = legacy / "observation.sqlite3"
+    cohorts = legacy / "cohorts"
+    if not old.exists() and not cohorts.is_dir():
+        return legacy
+    ledger = directory / "paper_v2.sqlite3"
+    with closing(ro(ledger)) as account_db:
+        owner = ledger_owner(account_db)
+
+    def matches(path):
+        with closing(ro(path)) as db:
+            row = db.execute("SELECT ledger,payload FROM anchor WHERE id=1").fetchone()
+        return row and Path(row["ledger"]).resolve() == ledger and json.loads(row["payload"])["owner"] == owner
+
+    if old.is_file() and matches(old):
+        return legacy
+    selected = cohorts / owner[:16]
+    journal = selected / "observation.sqlite3"
+    if journal.exists() and not matches(journal):
+        raise ValueError("El diario de esta cohorte pertenece a otra cuenta o libro")
+    return selected
+
+
 class Monitor:
     def __init__(self, directory, root=ROOT, clock=time.time):
         self.directory, self.root, self.clock = Path(directory).resolve(), Path(root), clock
         self.ledger = self.directory / "paper_v2.sqlite3"
-        self.private = self.directory / "morning-monitor"
+        self.default_root = self.root
+        self.select_cohort()
+
+    def select_cohort(self):
+        self.private = observation_directory(self.directory)
         self.path = self.private / "observation.sqlite3"
+        self.root = self.default_root if self.private == self.directory / "morning-monitor" else self.private
 
     def capture(self, *, start=False):
         if not start and not self.path.is_file():
             raise ValueError("Falta el corte prospectivo. Sólo --start puede fijarlo.")
         if not self.ledger.is_file():
             raise ValueError("No se encuentra el libro local de la cartera paper.")
-        self.private.mkdir(exist_ok=True)
+        self.private.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=10)) as log:
             log.executescript("""
                 CREATE TABLE IF NOT EXISTS anchor(id INTEGER PRIMARY KEY CHECK(id=1),ledger TEXT NOT NULL,payload TEXT NOT NULL);
@@ -164,6 +200,9 @@ class Monitor:
                 if anchor and anchor[0] != str(self.ledger):
                     raise ValueError("El corte corresponde a otro libro")
                 if start and anchor:
+                    with closing(ro(self.ledger)) as ledger:
+                        if json.loads(anchor[1])["owner"] != ledger_owner(ledger):
+                            raise ValueError("El corte corresponde a otra cuenta")
                     return json.loads(anchor[1])["at"]
                 if not anchor and not start:
                     raise ValueError("Falta el corte prospectivo. Sólo --start puede fijarlo.")
@@ -198,6 +237,9 @@ class Monitor:
         with closing(ro(self.ledger)) as db:
             sample = account(db,self.clock)
         with closing(sqlite3.connect(self.path,timeout=10)) as db,db:
+            anchor = db.execute("SELECT payload FROM anchor WHERE id=1").fetchone()
+            if not anchor or json.loads(anchor[0])["owner"] != sample["owner"]:
+                raise ValueError("La revision corresponde a otra cohorte")
             db.execute("CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
             db.execute("INSERT OR IGNORE INTO revisions(name,payload) VALUES(?,?)",(name,json.dumps(sample)))
             return json.loads(db.execute("SELECT payload FROM revisions WHERE name=?",(name,)).fetchone()[0])
@@ -214,6 +256,8 @@ class Monitor:
         text = report(samples, events, incident)
         with closing(ro(self.ledger)) as ledger:
             ledger.execute("BEGIN")
+            if ledger_owner(ledger) != samples[0][1]["owner"]:
+                raise ValueError("El informe corresponde a otra cohorte")
             text += fee_comparison(ledger, samples[0][1], samples[-1][1])
         text += comparisons(self.directory, samples[0][1]["at"], samples[-1][1]["at"])
         if versions:
@@ -231,7 +275,7 @@ class Monitor:
                 db.execute("CREATE TABLE IF NOT EXISTS reports(slot INTEGER PRIMARY KEY,markdown_zlib BLOB NOT NULL)")
                 db.execute("INSERT OR IGNORE INTO reports VALUES(?,?)",
                            (samples[-1][0], zlib.compress(text.encode("utf-8"))))
-        for path in (self.private / NAME, self.root / NAME):
+        for path in dict.fromkeys((self.private / NAME, self.root / NAME)):
             with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix="." + NAME + ".", suffix=".tmp",
                                              encoding="utf-8", delete=False) as f:
                 f.write(text)
@@ -241,7 +285,7 @@ class Monitor:
                 Path(f.name).unlink(missing_ok=True)
         from backend.owner_performance import publish
         try:
-            publish(self.directory, samples, versions, incident)
+            publish(self.directory, samples, versions, incident, folder=self.private)
         except (OSError, sqlite3.Error, TypeError, ValueError, KeyError) as error:
             import logging
             logging.getLogger(__name__).warning("Publicación privada del intervalo pendiente: %s", type(error).__name__)
@@ -542,7 +586,7 @@ def main():
         return
     if args.watch:
         from scripts.performance_watchers import singleton
-        with singleton(monitor.private):
+        with singleton(monitor.directory / "morning-monitor"):
             collect(monitor, watch=True)
     else:
         collect(monitor, watch=False)
@@ -551,6 +595,7 @@ def main():
 def collect(monitor, *, watch):
     while True:
         try:
+            monitor.select_cohort()
             initial = monitor.capture()
             monitor.render()
         except (sqlite3.Error, ValueError, OSError) as exc:

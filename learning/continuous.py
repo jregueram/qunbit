@@ -13,15 +13,23 @@ class ContinuousLearning:
         self.directory = Path(directory).resolve()
         self.stop = threading.Event()
         self.observation = ('starting',None)
+        self.ai_observation = ('starting', None, None)
         self.thread = threading.Thread(target=self.run, name="qunbit-continuous-learning",daemon=True)
 
     def review_proposals(self):
-        from learning.qwen_proposal_review import step
+        from learning.qwen_proposal_review import close_expired_pretrades, step
+        worker_started = time.time()
+        next_cleanup = time.monotonic()
         while not self.stop.is_set():
             try:
+                if next_cleanup is not None and time.monotonic() >= next_cleanup:
+                    next_cleanup = time.monotonic() + 60
+                    _, deadline = close_expired_pretrades(self.directory, time.time(), worker_started)
+                    next_cleanup = (None if deadline is None else
+                                    time.monotonic() + max(1, min(60, deadline - time.time())))
                 if step(self.directory):
                     continue
-            except (OSError, sqlite3.Error, ValueError):
+            except Exception:
                 logging.getLogger(__name__).exception("Error al revisar una propuesta paper")
             self.stop.wait(2)
 
@@ -61,7 +69,7 @@ class ContinuousLearning:
                 if current!=previous:
                     self.observation=('analyzing',checked)
                     autonomous_optimizer.cycle(autonomous_optimizer.ROOT,self.directory,continuous=True)
-                    if self.directory==qwen_dispatch_audit.DATA.resolve() and (qwen_dispatch_audit.HOME/"model.gguf").is_file():
+                    if self.directory == qwen_dispatch_audit.DATA.resolve() and qwen_dispatch_audit.legacy_available():
                         qwen_dispatch_audit.audit()
                     previous=current
                 self.observation=('watching',checked)
@@ -74,14 +82,42 @@ class ContinuousLearning:
         state,checked=self.observation
         if self.stop.is_set() or not self.thread.is_alive():
             state='stopped'
-        return dict(state=state,checked=checked)
+        ai_state, ai_checked, ai_error = self.ai_observation
+        ai_thread = getattr(self, "ai_thread", None)
+        if self.stop.is_set() or ai_thread is None or not ai_thread.is_alive():
+            ai_state = "stopped"
+        return dict(state=state, checked=checked,
+                    cooperative=dict(state=ai_state, checked=ai_checked, error=ai_error))
+
+    def observe_ai(self, state, error):
+        self.ai_observation = (state, time.time(), error)
 
     def start(self):
         self.thread.start()
-        if self.directory==qwen_dispatch_audit.DATA.resolve() and (qwen_dispatch_audit.HOME/"model.gguf").is_file():
+
+        from learning.ai_cooperative_learning import worker
+
+        self.ai_thread = threading.Thread(
+            target=worker,
+            args=(self.directory, self.stop, self.observe_ai),
+            name="qunbit-ai-learning",
+            daemon=True
+        )
+
+        self.ai_thread.start()
+        from agents.role_advisory import worker as role_worker
+        self.role_thread = threading.Thread(target=role_worker, args=(self.directory,self.stop),
+                                            name="qunbit-agent-advisory",daemon=True)
+        self.role_thread.start()
+        if self.directory == qwen_dispatch_audit.DATA.resolve():
             self.proposal_thread=threading.Thread(target=self.review_proposals, name="qunbit-qwen-proposals",daemon=True)
             self.proposal_thread.start()
 
     def close(self):
         self.stop.set()
         self.thread.join(timeout=3)
+
+        if hasattr(self, "ai_thread"):
+            self.ai_thread.join(timeout=3)
+        if hasattr(self, "role_thread"):
+            self.role_thread.join(timeout=3)

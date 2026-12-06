@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from backend.identity import Denied
+from backend.proposal_activity import scope_text, routing_evidence
 from learning.qwen_rules import location
 
 # Only these statements are eligible. No request text is part of an SQL identifier.
@@ -23,12 +24,61 @@ STATES = {"testing":"en prueba","active":"activa","retired":"retirada","rejected
 OUTCOMES = {"timely":"respondió a tiempo","late":"respondió demasiado tarde","failed":"falló","expired":"caducó"}
 
 
+def pretrade_detail(policy):
+    """Explain only the pre-execution evidence persisted on this proposal."""
+    review = policy.get("pretrade_consensus")
+    if not isinstance(review, dict):
+        if policy.get("pretrade_required") and policy.get("action") == "pending":
+            required = policy["pretrade_required"]
+            if required.get("compute_policy") == "hp-specialists-on-demand-v1":
+                return "El HP registró la propuesta para aplicar los controles del motor."
+            if required.get("compute_policy") == "hp-autonomous-v2":
+                return "Se solicitó la revisión del HP. Los dispositivos pueden aportar su análisis."
+            return "El motor estaba esperando los análisis del HP y de los dispositivos que exigía la regla vigente en ese momento."
+        return ""
+    if review.get("policy") == "hp-specialists-on-demand-v1" or routing_evidence(policy):
+        status = review.get("status")
+        if status == "not_consulted":
+            return str(policy.get("reason") or "Un control del motor detuvo la propuesta antes de consultar a los especialistas.")
+        if status == "timely" and review.get("hp_opinion") == "PASS":
+            return "El motor dio paso a los siguientes controles de ejecución."
+        return str(policy.get("reason") or "El motor dejó en espera la propuesta.")
+    votes = []
+    for vote in review.get("votes") or []:
+        if not isinstance(vote, dict):
+            continue
+        name = vote.get("name") or ("Equipo " + str(vote.get("device") or "")[-6:])
+        opinion = {"PASS": "seguir", "WAIT": "esperar"}.get(vote.get("opinion"))
+        if opinion:
+            votes.append(f"{name} votó por {opinion}")
+    result = []
+    if votes:
+        result.append(". ".join(votes) + ".")
+    hp_vote = {"PASS": "seguir", "WAIT": "esperar"}.get(review.get("hp_vote"))
+    if hp_vote:
+        result.append(f"En su propio análisis, el HP votó por {hp_vote}.")
+    if review.get("status") == "timely" and review.get("hp_opinion") in ("PASS", "WAIT"):
+        if review.get("policy") == "hp-autonomous-v2":
+            result.append("El HP autorizó la propuesta." if review["hp_opinion"] == "PASS"
+                          else "El HP decidió esperar.")
+        elif review["hp_opinion"] == "WAIT":
+            result.append("Tras revisar los votos, el HP decidió esperar.")
+        else:
+            result.append("Tras revisar los votos, el HP autorizó la propuesta.")
+    if policy.get("reason"):
+        result.append(str(policy["reason"]))
+    return " ".join(result) or "Falta una autorización vigente del HP para esta propuesta."
+
+
 def describe(kind,r):
     if kind=="decisions":
         d=json.loads(r["body"])
         trade={"buy":"compra","sell":"venta"}.get(d.get("side"),"operación")
         providers=", ".join(dict.fromkeys(p["provider"] for p in d.get("physical",[]) if p.get("provider")))
-        return (f"{d['market']} · {trade}", ("Qwen pidió esperar." if d.get("action")=="wait" else "Qwen dejó pasar la propuesta para los siguientes controles.")+
+        prior = pretrade_detail(d)
+        if prior:
+            return f"{d['market']} · {trade}", prior + (" Aportaron datos físicos " + providers + "." if providers else "")
+        return (f"{d['market']} · {trade}", ("El motor dejó la propuesta en espera." if d.get("action")=="wait" else "El motor dejó pasar la propuesta para los siguientes controles.")+
                 (" Aportaron datos "+providers+"." if providers else " La revisión utilizó los datos del motor."))
     if kind=="errors":
         return ("Revisión interrumpida","El auditor local tuvo un problema de tipo "+r["category"]+". La revisión quedó pendiente.")
@@ -74,5 +124,11 @@ def page(directory, body, audit_dir=None):
         rows=db.execute(f"SELECT * FROM {table} WHERE {condition} ORDER BY {stamp} DESC,rowid DESC LIMIT ? OFFSET ?",(snapshot,PAGE,offset))
         for r in rows:
             title,detail=describe(kind,r)
-            result["items"].append(dict(at=r[stamp],title=title,detail=detail))
+            item=dict(at=r[stamp], title=title, detail=detail)
+            if kind=="decisions":
+                proof=routing_evidence(json.loads(r["body"]))
+                if proof:
+                    item["routing_evidence"]=proof
+                    item["detail"]+=" "+scope_text(proof)
+            result["items"].append(item)
     return dict(result,total=total,snapshot=snapshot,next_offset=offset+PAGE if offset+PAGE<total else None)

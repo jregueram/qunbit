@@ -1,14 +1,25 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.terminal" android:versionCode="52" android:versionName="2.0.0-beta.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.terminal" android:versionCode="74" android:versionName="2.0.0-beta.23">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <application android:extractNativeLibs="true" android:label="Qunbit" android:icon="@drawable/qunbit" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:networkSecurityConfig="@xml/network_security" android:usesCleartextTraffic="false">
         <activity android:name=".TerminalActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <service android:name=".PeerService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled on-device language model computation for shared paper analysis"/>
+        </service>
+        <receiver android:name=".SelfUpdate" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+        </receiver>
+        <service android:name=".ContributionJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <provider android:name=".UpdateFile" android:authorities="ch.investai.terminal.updates" android:exported="false" android:grantUriPermissions="true"/>
     </application>

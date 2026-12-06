@@ -23,19 +23,27 @@
         return;
       }
       if(!pending || detail.id!==pending.request)return;
-      if(detail.status==="error"){report("El modelo no pudo completar esta revisión.");pending=null;after=clock()+10000;return;}
-      if(detail.status!=="answer")return;
+      if(detail.status!=="error" && detail.status!=="answer")return;
       const vote=String(detail.text||"").trim();
-      if(vote!=="PASS" && vote!=="WAIT"){report("Se abstuvo en esta propuesta.");pending=null;after=clock()+15000;return;}
-      pending.vote=vote;after=0;void tick();
+      if(detail.status==="error")pending.observation="error";
+      else if(vote==="ABSTAIN")pending.observation="abstained";
+      else if(vote!=="PASS" && vote!=="WAIT")pending.observation="error";
+      else pending.vote=vote;
+      if(Number.isSafeInteger(detail.inference_ms) && detail.inference_ms>0 && detail.inference_ms<=180000)
+        pending.inferenceMs=detail.inference_ms;
+      after=0;void tick();
     }
     async function tick(){
       const owner=session(), local=bridge(), now=clock();
       if(!owner || !local?.peer || working || now<after)return;
+      const inBackground=()=>local.background?.("status")==="on";
+      const optedIn=()=>local.general?.("status")==="on";
+      const generalOnly=inBackground();
+      if(generalOnly && !optedIn() && !pending)return;
       if(local!==lastBridge){lastBridge=local;local.status();return;}
       if(!ready || !device){after=now+60000;local.status();return;}
-      if(pending && (pending.owner!==owner || now>=pending.expires*1000))pending=null;
-      if(pending && !pending.vote)return;
+      if(pending && (pending.owner!==owner || now>(pending.expires+210)*1000))pending=null;
+      if(pending && !pending.vote && !pending.observation)return;
       working=true;
       const generation=revision;
       const valid=()=>revision===generation && owner===session();
@@ -43,12 +51,47 @@
       try{
         if(pending){
           const sent=pending;
-          const result=await api("qwen",{action:"peer_vote",device_id:device,task_id:sent.id,token:sent.token,opinion:sent.vote});
-          if(valid() && pending===sent && result.accepted){report(sent.vote==="PASS"?"Voto recibido por el HP: seguir con la evaluación.":"Voto recibido por el HP: esperar.");pending=null;}
+          const observed=sent.observation || (now>=sent.expires*1000?"late":null);
+          const body=observed ? {action:"peer_observation",status:observed} : {action:"peer_vote",opinion:sent.vote};
+          const result=await api("qwen",{...body,device_id:device,task_id:sent.id,token:sent.token,
+            ...(sent.inferenceMs ? {inference_ms:sent.inferenceMs} : {})});
+          if(valid() && pending===sent && result.accepted){
+            if(observed)report({abstained:"El modelo se abstuvo.",late:"La revisión llegó fuera de plazo.",error:"Error en la revisión local."}[observed]);
+            else report(sent.vote==="PASS"?"Voto recibido por el HP: seguir con la evaluación.":"Voto recibido por el HP: esperar.");
+            pending=null;
+          }
           return;
         }
-        const {task}=await api("qwen",{action:"peer_task",device_id:device,...(deviceName?{device_name:deviceName}:{})});
-        if(!valid() || !task || !task.id || typeof task.prompt!=="string" || task.prompt.length>5000 ||
+        const identity={device_id:device,...(deviceName?{device_name:deviceName}:{})};
+        let assignment;
+        if(generalOnly){
+          // The native service owns paper review; the visible panel can take a public job.
+          // Older servers reject this action. Their native paper worker continues independently.
+          assignment=await api("qwen",{action:"general_task",device_id:device});
+        }else{
+          try{
+            assignment=await api("qwen",{action:optedIn()?"peer_task_general":"peer_task",...identity});
+          }catch(error){
+            if(!optedIn() || inBackground() || ![400,404].includes(error?.status))throw error;
+            assignment=await api("qwen",{action:"peer_task",...identity});
+          }
+        }
+        const {task,general}=assignment;
+        if(valid() && !task && general && optedIn()){
+          const values=general.payload?.returns_bp;
+          if(general.kind!=="public_return_summary_v1" || !Array.isArray(values) ||
+             values.length<1 || values.length>32 ||
+             !values.every(v=>Number.isSafeInteger(v) && Math.abs(v)<=10000) ||
+             !/^[0-9a-f]{32}$/.test(general.id) || !/^[0-9a-f]{64}$/.test(general.token) ||
+             !Number.isFinite(general.expires) || clock()>=general.expires*1000)return;
+          const result={count:values.length,minimum_bp:Math.min(...values),maximum_bp:Math.max(...values),
+                        sum_bp:values.reduce((a,b)=>a+b,0),positive:values.filter(v=>v>0).length};
+          const receipt=await api("qwen",{action:"general_result",device_id:device,task_id:general.id,
+                                         token:general.token,result});
+          if(valid() && receipt.accepted)report("Resumen de retornos públicos verificado por el HP.");
+          return;
+        }
+        if(!valid() || generalOnly || inBackground() || !task || !task.id || typeof task.prompt!=="string" || task.prompt.length>5000 ||
            typeof task.token!=="string" || !task.token || !Number.isFinite(task.expires) || clock()>=task.expires*1000)return;
         const request="peer-"+randomId();
         pending={owner,request,id:task.id,expires:task.expires,token:task.token,vote:null};

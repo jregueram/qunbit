@@ -5,6 +5,34 @@ import json
 import os
 import socket
 import subprocess
+# Windows file associations can start pythonw outside the installed environment.
+def installed_desktop_command(source, executable, registration, arguments):
+    root = source.parent
+    if not (root / ".venv/Scripts/pythonw.exe").is_file():
+        if not registration.is_file():
+            return None
+        root = Path(registration.read_text(encoding="utf-8-sig").strip())
+    target = root / "Qunbit.pyw"
+    pythonw = root / ".venv/Scripts/pythonw.exe"
+    if not (root.is_absolute() and target.is_file() and pythonw.is_file()
+            and (root / "backend/desktop_app.py").is_file()):
+        return None
+    if root == source.parent and executable.parent == pythonw.parent:
+        return None
+    return [str(pythonw), str(target), *arguments]
+
+
+if __name__ == "__main__" and os.name == "nt":
+    import sys
+    registration = Path(os.environ["LOCALAPPDATA"]) / "Qunbit/desktop-install-root.txt"
+    command = installed_desktop_command(Path(__file__).resolve(), Path(sys.executable),
+                                        registration, sys.argv[1:])
+    if command:
+        subprocess.Popen(command, cwd=Path(command[1]).parent)
+        raise SystemExit(0)
+
+
+from backend.process_lifecycle import spawn, shutdown
 import sys
 import time
 from urllib.parse import urlsplit
@@ -19,7 +47,7 @@ LOCAL_ORIGIN = "http://127.0.0.1:8765"
 
 def start_local_process(python, arguments):
     with (ROOT / "data" / "qunbit-service.log").open("a", encoding="utf-8") as log:
-        return subprocess.Popen(
+        return spawn(
             [str(python), *arguments],
             cwd=ROOT,
             env={**os.environ, "QUNBIT_PUBLIC_ORIGIN": LOCAL_ORIGIN},
@@ -87,10 +115,20 @@ def start_local_services():
     resume_performance_watchers(ROOT, python)
 
 
+def wait_for_shutdown():
+    """Keep the child services owned by the headless launcher until Ctrl+C."""
+    from threading import Event
+    try:
+        Event().wait()
+    except KeyboardInterrupt:
+        pass
+
+
 def run(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description="Aplicación de escritorio de Qunbit")
     parser.add_argument("--solo-motor", action="store_true", help="Arranque sin interfaz para mantenimiento")
+    parser.add_argument("--abrir-panel", action="store_true", help="Abrir el panel por solicitud expresa")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     target = (
         os.getenv("QUNBIT_PUBLIC_ORIGIN")
@@ -105,15 +143,23 @@ def run(argv=None):
             (profile / "origin.txt").read_text(encoding="ascii").strip()
         )
     local = not target or target == relay
-    if not args.solo_motor and not confirm_start(local):
+    if not (args.solo_motor or args.abrir_panel) and not confirm_start(local):
         return
     if local:
         start_local_services()
         if relay:
             start_if_configured()
-    if not args.solo_motor:
-        open_panel(LOCAL_ORIGIN if local else target, local=local, relay=relay if local else "",
-                   profile=ROOT / ".tools/qunbit-desktop/webview2", reconnect=request_reconnect)
+    if args.solo_motor and local:
+        try:
+            wait_for_shutdown()
+        finally:
+            shutdown()
+    elif not args.solo_motor:
+        try:
+            open_panel(LOCAL_ORIGIN if local else target, local=local, relay=relay if local else "",
+                       profile=ROOT / ".tools/qunbit-desktop/webview2", reconnect=request_reconnect)
+        finally:
+            shutdown()
 
 
 if __name__ == "__main__":

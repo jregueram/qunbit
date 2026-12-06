@@ -166,6 +166,8 @@ class Registry:
             rows = db.execute("""SELECT r.id,r.suspended,COALESCE(t.n,0),v.at,v.output,v.cycle FROM roles r
             LEFT JOIN totals t ON r.id=t.role LEFT JOIN reviews v ON v.id=(
                 SELECT id FROM reviews WHERE role=r.id AND cycle IS NOT NULL ORDER BY id DESC LIMIT 1) ORDER BY r.id""").fetchall()
+        from agents.role_advisory import status as advisory_status
+        ai_roles = advisory_status(self.path.parent)["roles"]
         output = []
         for i, suspended, n, at, raw, cycle in rows:
             name, inputs, desc = CATALOG[i - 1]
@@ -174,6 +176,7 @@ class Registry:
             output.append(
                 dict(
                     id=i,
+                    ai_advisory={**ai_roles[i], "state": "suspended" if suspended else ai_roles[i]["state"]},
                     name=name,
                     role=name,
                     inputs=[inputs],

@@ -40,3 +40,42 @@ test("visible receipt acknowledged once even across repeated renders",async()=>{
   await worker.acknowledge("market-9");
   assert.deepEqual(calls,[{action:"peer_render",device_id:"device-1",receipt_id:"market-9"}]);
 });
+
+test("forwards valid native measurement with the corresponding vote",async()=>{
+  for(const ms of [4287,undefined,-3,180001,2.4]){
+    const x=setup();await x.ready();
+    x.worker.onLocal({id:"peer-request",status:"answer",text:"PASS",inference_ms:ms});
+    await new Promise(setImmediate);
+    assert.equal(x.calls[1].opinion,"PASS");
+    assert.equal(x.calls[1].inference_ms,ms===4287?4287:undefined);
+  }
+});
+
+test("finishes abstained, invalid, failed and late work with one authenticated observation",async()=>{
+  for(const [status,text,now,expected] of [
+    ["answer","ABSTAIN",120000,"abstained"], ["answer","?",120000,"error"],
+    ["error","device interrupted",120000,"error"], ["answer","WAIT",150000,"late"]
+  ]) {
+    const x=setup();
+    await x.ready();
+    x.setTime(now);
+    // Polling at expiry must keep the in-flight callback paired with its original lease.
+    await x.worker.tick();
+    x.worker.onLocal({id:"peer-request",status,text,inference_ms:status==="error"?undefined:2400});
+    await new Promise(setImmediate);
+    assert.equal(x.calls.length,2);
+    assert.deepEqual(x.calls[1],{action:"peer_observation",status:expected,device_id:"device-1",task_id:"42",
+      token:"lease",...(status==="error"?{}:{inference_ms:2400})});
+    assert.ok(x.calls.every(c=>!("opinion" in c)));
+  }
+});
+
+test("logout invalidates an outstanding observation just like a vote",async()=>{
+  const x=setup();
+  await x.ready();
+  x.setOwner(null);
+  x.worker.reset();
+  x.worker.onLocal({id:"peer-request",status:"answer",text:"ABSTAIN",inference_ms:1200});
+  await new Promise(setImmediate);
+  assert.deepEqual(x.calls.map(body=>body.action),["peer_task"]);
+});

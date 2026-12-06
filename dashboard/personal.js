@@ -42,6 +42,7 @@ window.PersonalFinance = (() => {
       String(d.getDate()).padStart(2, "0"),
     ].join("-");
   let period = "month";
+  let entryKind = "expense";
   let month = localDate().slice(0, 7),
     generation = 0,
     selected = "month",
@@ -151,6 +152,57 @@ window.PersonalFinance = (() => {
     };
     return panel;
   }
+  function transactionFeed(data) {
+    const panel=card("Movimientos del mes","fi-transaction-feed");
+    const accounts=new Map(data.accounts.map(a=>[a.id,a.name]));
+    const controls=node("div",null,"fi-feed-tools");
+    const search=field(controls,"find_movement","Buscar movimiento","search");
+    search.placeholder="Concepto, categoría o importe";
+    const type=field(controls,"filter_kind","Tipo","text",{"":"Todos",...movements});
+    const account=field(controls,"filter_account","Cuenta del movimiento","text",{"":"Todas",...Object.fromEntries(accounts)});
+    const results=node("div"),counter=node("small",null,"muted");
+    counter.setAttribute("role","status");
+    panel.append(controls,counter,results);
+    const normalize=text=>String(text??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("es");
+    const monthly=(data.movements||[]).filter(m=>m.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date));
+    let limit=25;
+    function draw() {
+      const term=normalize(search.value.trim());
+      const matches=monthly.filter(m=>{
+        if(type.value && type.value!==m.kind)return false;
+        if(account.value && account.value!==m.account && account.value!==m.destination)return false;
+        const names=[m.description,m.category,m.amount,money(m.amount,m.currency),m.currency,
+          accounts.get(m.account),accounts.get(m.destination),...(m.splits||[]).map(part=>part.category)];
+        return names.some(value=>normalize(value).includes(term));
+      });
+      counter.textContent=matches.length+" de "+monthly.length+" movimientos";
+      results.replaceChildren();
+      let previous="";
+      for(const m of matches.slice(0,limit)){
+        if(m.date!==previous){
+          previous=m.date;
+          const day=new Intl.DateTimeFormat("es",{weekday:"long",day:"numeric",month:"long"}).format(new Date(m.date+"T12:00:00"));
+          results.append(node("h3",day,"fi-feed-day"));
+        }
+        const item=node("details",null,"fi-move "+m.kind),head=node("summary"),icon=node("span",
+          {income:"↙",expense:"↗",transfer:"⇄"}[m.kind],"fi-move-icon");
+        icon.setAttribute("aria-hidden","true");
+        const caption=node("span");caption.append(node("strong",(m.sign===-1?"Anulación · ":"")+(m.description||movements[m.kind])),
+          node("small",[movements[m.kind],accounts.get(m.account)].filter(Boolean).join(" · ")));
+        head.append(icon,caption,node("b",money(m.amount,m.currency)));item.append(head);
+        if(m.destination)row(item,"Destino",accounts.get(m.destination)||"Cuenta de destino");
+        if(m.category)row(item,"Categoría",m.category);
+        for(const part of m.splits||[])row(item,part.category,money(part.amount,m.currency));
+        row(item,"Comisión",money(m.fee,m.currency));
+        results.append(item);
+      }
+      if(!matches.length)results.append(node("p",monthly.length?"Ningún movimiento coincide con la búsqueda.":"Todavía no hay movimientos este mes.","muted"));
+      if(matches.length>limit)results.append(button("Ver más movimientos",()=>{limit+=25;draw();}));
+    }
+    for(const control of [search,type,account])control.addEventListener("input",()=>{limit=25;draw();});
+    draw();
+    return panel;
+  }
   function list(title, items, describe, none) {
     const panel = card(title);
     if (!items.length) panel.append(node("p", none, "muted"));
@@ -174,7 +226,7 @@ window.PersonalFinance = (() => {
     const b=card("Patrimonio personal","fi-personal-wealth");
     const values=data.wealth_display || {};
     const chf=values.CHF || (data.valuation?.currency==="CHF"?data.valuation:null);
-    b.append(node("strong",chf?money(chf.covered_total,"CHF","code"):"Sin valoración en CHF","fi-value"));
+    b.append(node("strong",chf?money(chf.covered_total,"CHF","code"):"Sin valoración en CHF",chf?"fi-value":"fi-value fi-valuation-pending"));
     if(chf && !chf.complete)b.append(node("small","Subtotal en CHF. Falta valorar "+chf.missing.join(", ")+"."));
     const equivalents=node("div",null,"fi-equivalents");
     for(const code of ["EUR","USD"]){
@@ -199,7 +251,7 @@ window.PersonalFinance = (() => {
   }
   function home(view, data, api, refresh, widgets) {
     const currency = presentation(data),
-      grid = node("div", null, "fi-layout");
+      grid = node("div", null, "fi-layout fi-home-grid");
     const choices = node("details", null, "fi-options");
     choices.append(node("summary", "Personalizar inicio"));
     let hide = [];
@@ -211,7 +263,7 @@ window.PersonalFinance = (() => {
     } catch {}
     const balance = personalBase(data, currency);
     balance.classList.add("fi-hero");
-    const advisor = card("Qwen", "fi-advisor");
+    const advisor = card("Asesor IA", "fi-advisor");
     advisor.append(
       node(
         "p",
@@ -219,10 +271,19 @@ window.PersonalFinance = (() => {
       ),
       link("Abrir asesor personal →", "#asesor"),
     );
-    const flow = card("Flujo del mes");
+    const flow = card("Flujo del mes", "fi-month-flow-card");
     for (const [code, f] of Object.entries(data.flows || {})) {
-      row(flow, "Ingresos · " + code, money(f.income, code));
-      row(flow, "Gastos · " + code, money(f.expense, code));
+      const maximum = Math.max(Number(f.income), Number(f.expense));
+      for (const [label, amount, kind] of [["Ingresos", f.income, "income"], ["Gastos", f.expense, "expense"]]) {
+        row(flow, label + " · " + code, money(amount, code));
+        if (Number.isFinite(maximum) && maximum > 0 && amount != null && Number.isFinite(Number(amount)) && Number(amount) >= 0) {
+          const meter = node("progress", null, "fi-flow-meter " + kind);
+          meter.setAttribute("aria-hidden", "true");
+          meter.max = maximum;
+          meter.value = Number(amount);
+          flow.append(meter);
+        }
+      }
     }
     if (!Object.keys(data.flows || {}).length)
       flow.append(
@@ -236,8 +297,9 @@ window.PersonalFinance = (() => {
     );
     grid.append(
       balance,
-      widgets?.qwen ? widgets.qwen() : advisor,
       flow,
+      widgets?.qwen ? widgets.qwen() : advisor,
+      ...(widgets?.compute ? [widgets.compute()] : []),
       activity,
       forecastCard(data),
       healthCard(data),
@@ -453,6 +515,49 @@ window.PersonalFinance = (() => {
     );
     return c;
   }
+  function categoryBreakdown(data) {
+    const section = card("Gastos por categoría", "fi-category-breakdown");
+    const groups = data.category_spending || {};
+    const currencies = Object.keys(groups).sort();
+    if (!currencies.length) {
+      section.append(node("p", "Todavía no hay gastos ni comisiones registrados en este mes."));
+      return section;
+    }
+    const selector = node("select");
+    selector.setAttribute("aria-label", "Divisa del desglose");
+    for (const code of currencies) selector.add(new Option(code,code));
+    if (currencies.includes(presentation(data))) selector.value=presentation(data);
+    if (currencies.length>1) section.append(selector);
+    const list = node("div");
+    section.append(list);
+    const records = new Map((data.movements||[]).map(m=>[[m.id,m.date,m.sign??1].join("|"),m]));
+    const accounts = new Map((data.accounts||[]).map(a=>[a.id,a.name]));
+    function render() {
+      list.replaceChildren();
+      const code=selector.value, categories=groups[code];
+      const peak=Math.max(1,...categories.map(item=>Math.abs(Number(item.net))));
+      row(list,"Gasto neto del mes · "+code,money(data.flows[code].expense,code));
+      for (const item of categories) {
+        const details=node("details"), head=node("summary"), line=node("span");
+        line.append(node("span",item.category),node("strong",money(item.net,code)));
+        const bar=node("meter");
+        bar.min=0;bar.max=peak;bar.value=Math.abs(Number(item.net));
+        bar.setAttribute("aria-hidden","true");
+        head.append(line,bar);details.append(head);
+        for (const entry of item.entries) {
+          const movement=records.get([entry.id,entry.date,entry.sign].join("|"));
+          if (!movement) continue;
+          const name=movement.description||movements[movement.kind]||movement.kind;
+          const label=entry.date+" · "+(entry.sign<0?"Anulación · ":"")+
+            (entry.part==="fee"?"Comisión · ":"")+name+" · "+(accounts.get(movement.account)||"Cuenta");
+          row(details,label,money(entry.amount,code));
+        }
+        list.append(details);
+      }
+    }
+    selector.addEventListener("change",render);render();
+    return section;
+  }
   function finance(view, data, api, refresh) {
     const base = presentation(data),
       currencies = Object.fromEntries(
@@ -478,6 +583,26 @@ window.PersonalFinance = (() => {
       regular = (f, k, t, v = "") => field(f, k, t, "text", null, v),
       currency = (f) =>
         field(f, "currency", "Divisa", "text", currencies, base);
+    const flowChart = () => {
+      const chart=card("Ingresos y gastos por semana","fi-flow-chart");
+      const lastDay=new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
+      for(const [code,weeks] of Object.entries(data.weekly_flows||{})){
+        row(chart,"Balance del mes",money(data.net_flow[code],code,"code"));
+        const peak=Math.max(1,...Object.values(weeks).flatMap(w=>Object.values(w).map(n=>Math.abs(Number(n)))));
+        for(const [w,totals] of Object.entries(weeks)){
+          const start=1+7*Number(w);
+          const range=node("section");range.append(node("strong","Días "+start+"–"+Math.min(start+6,lastDay)));
+          for(const [key,label] of [["income","Ingresos"],["expense","Gastos"]]){
+            const line=node("div",null,"fi-flow-line "+key),bar=node("span");
+            bar.style.width=(100*Math.abs(Number(totals[key]))/peak)+"%";
+            line.append(node("small",label),bar,node("small",money(totals[key],code)));range.append(line);
+          }
+          chart.append(range);
+        }
+      }
+      if(!Object.keys(data.weekly_flows||{}).length)chart.append(node("p","Registra tu primer ingreso o gasto para ver la evolución del mes."));
+      return chart;
+    };
     if(selected==="month"){
       const heading=new Intl.DateTimeFormat("es-ES",{month:"long",year:"numeric"}).format(new Date(month+"-15T12:00:00"));
       const summary=card("Resumen de "+heading,"fi-month-summary");
@@ -486,6 +611,9 @@ window.PersonalFinance = (() => {
       for(const [code,flow] of flows){
         const group=node("section",null,"fi-month-flow");
         group.setAttribute("aria-label",code);
+        const balance=node("div",null,"fi-month-net");
+        balance.append(node("span","Balance del mes · "+code),node("strong",money(data.net_flow?.[code],code)));
+        group.append(balance);
         for(const [label,value] of [["Ingresos",flow.income],["Gastos",flow.expense]]){
           const metric=node("div");
           metric.append(node("span",label+" · "+code),node("strong",money(value,code)));
@@ -511,7 +639,11 @@ window.PersonalFinance = (() => {
         agenda.append(all);
       }
       agenda.append(button("Gestionar facturas",()=>changeArea("bill")));
-      grid.append(summary,activity,agenda);
+      const quick=card("Añadir movimiento","fi-quick-entry");
+      for(const [key,label] of [["expense","− Gasto o compra"],["income","+ Ingreso"],["transfer","⇄ Transferencia"]]){
+        quick.append(button(label,()=>{entryKind=key;changeArea("ledger");},"fi-tab"));
+      }
+      grid.append(summary,quick,flowChart(),categoryBreakdown(data),activity,agenda);
       return;
     }
     if (selected === "accounts") {
@@ -550,18 +682,8 @@ window.PersonalFinance = (() => {
           },
         ),
       );
-      grid.append(
-        list(
-          "Movimientos del mes",
-          data.movements || [],
-          (m) => [
-            (m.sign === -1 ? "Anulación · " : "") +
-              (m.description || movements[m.kind] || m.kind),
-            m.date + " · " + money(m.amount, m.currency),
-          ],
-          "Todavía no hay movimientos para este mes.",
-        ),
-      );
+      const feed=transactionFeed(data);
+      grid.prepend(feed);
       if (!data.accounts.some(a => !a.read_only)) {
         grid.append(link("Crear una cuenta", "#finanzas"));
         grid.lastChild.onclick = () => {
@@ -573,7 +695,17 @@ window.PersonalFinance = (() => {
       }
       grid.append(
         formBox("Registrar movimiento", "movement", api, refresh, (f) => {
-          const type = field(f, "kind", "Movimiento", "text", movements);
+          const type = field(f, "kind", "Movimiento", "text", movements, entryKind);
+          type.parentElement.hidden=true;
+          const choices=selector("Tipo de movimiento", {expense:"− Gasto o compra",income:"+ Ingreso",transfer:"⇄ Transferencia"},entryKind,(key)=>{
+            entryKind=type.value=key;
+            [...choices.children].forEach((b,i)=>b.setAttribute("aria-pressed",String(["expense","income","transfer"][i]===key)));
+            type.dispatchEvent(new Event("change"));
+          });
+          f.prepend(choices);
+          const amount=regular(f,"amount","Importe");
+          amount.required=true;
+          amount.inputMode="decimal";
           field(f, "account", "Cuenta", "text", accounts);
           const dest = field(
               f,
@@ -590,7 +722,7 @@ window.PersonalFinance = (() => {
             }
           };
           type.onchange();
-          regular(f, "amount", "Importe").required = true;
+
           regular(f, "fee", "Comisión", "0");
           field(f, "date", "Fecha", "date", null, date()).required = true;
           regular(f, "description", "Concepto");
@@ -628,8 +760,17 @@ window.PersonalFinance = (() => {
             };
             selectedPlan.onchange();
           }
+          const options=node("details");
+          options.append(node("summary","Comisión, categorías y vínculos"));
+          for(const name of ["fee","category","splits","plan_id","due_date"]){
+            const input=f.elements.namedItem(name);
+            if(input)options.append(input.parentElement);
+          }
+          f.append(options);
         }),
       );
+      grid.prepend(grid.lastElementChild);
+      grid.insertBefore(flowChart(),feed.nextSibling);
       return;
     }
     grid.append(
@@ -871,6 +1012,7 @@ window.PersonalFinance = (() => {
       );
       inputs.insertBefore(inp.parentElement, inputs.querySelector("button"));
     }
+    if (!data.individual_workspace) {
     const lab = card("Inversión y Quantum Lab");
     for (const [to, label] of Object.entries({
       agentes: "Agentes y procesadores",
@@ -882,6 +1024,7 @@ window.PersonalFinance = (() => {
       lab.append(link(label, "#" + to));
     lab.append(link("Comunidad de inversores", "/community.html"));
     grid.append(lab);
+    }
     if (data.alert_preferences) grid.append(alertPreferences(data, api));
     view.append(grid);
     dataControls(view, data, api, refresh);

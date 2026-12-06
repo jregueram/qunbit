@@ -177,6 +177,9 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await req("/android/latest.json", "POST", {}))[0], 404)
         initial = json.loads((await req("/api/config"))[2])
         self.assertEqual(initial["origin"], origin)
+        self.assertIsNone(initial["release_version"])
+        self.assertIsNone(initial["ai_engine_version"])
+        self.assertEqual(initial["version"], "1.1.0-beta.1")
         self.assertFalse(
             initial["registration_available"] or initial["engine_connected"]
         )
@@ -221,9 +224,35 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             "/api/login", "POST", {"email": "test@example.com", "password": password}
         )
         self.assertEqual(status, 200)
+        with closing(HTTPConnection(*local_address, timeout=5)) as direct:
+            direct.request("GET", "/api/config")
+            with direct.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                local_config = json.loads(response.read())
+                local_release = local_config["release_version"]
         live = json.loads((await req("/api/config"))[2])
         self.assertTrue(live["owner_exists"] and live["engine_connected"])
+        self.assertEqual(live["release_version"], local_release)
+        self.assertEqual(live["ai_engine_version"], local_config["ai_engine_version"])
+        self.assertEqual(live["version"], "1.1.0-beta.1")
         self.assertFalse(live["registration_available"] or live["google_available"])
+        real_app = engine_http.app
+        def malformed_config(environ, start_response):
+            if environ.get("PATH_INFO") == "/api/config":
+                from werkzeug.wrappers import Response
+                body = {"version": "1.1.0-beta.1", "mode": "paper", "owner_exists": True,
+                        "release_version": "unrecognized release", "ai_engine_version": "unexpected", "local_only": 123}
+                return Response(json.dumps(body), content_type="application/json")(environ, start_response)
+            return real_app(environ, start_response)
+        try:
+            engine_http.app = malformed_config
+            unknown = json.loads((await req("/api/config"))[2])
+            self.assertTrue(unknown["engine_connected"])
+            self.assertIsNone(unknown["release_version"])
+            self.assertIsNone(unknown["ai_engine_version"])
+            self.assertNotIn("local_only", unknown)
+        finally:
+            engine_http.app = real_app
         issued = hdr["Set-Cookie"]
         for attr in ("__Host-qunbit-session=", "HttpOnly", "Secure", "SameSite=Lax"):
             self.assertIn(attr, issued)
@@ -264,6 +293,39 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         for attr in ("__Host-qunbit-community=", "HttpOnly", "Secure", "SameSite=Lax"):
             self.assertIn(attr, cookie)
         member = cookie.split(";")[0]
+        from backend import cooperative_compute as distributed
+        contribution = "/api/contributions/"
+        credential = secrets.token_hex(32)
+        enroll = {"credential":credential, "consent":True, "cores":"3-4", "family":"android"}
+        self.assertEqual((await req(contribution+"enroll","POST",enroll))[0],401)
+        self.assertEqual((await req(contribution+"enroll","POST",enroll,member))[0],200)
+        self.assertEqual((await req(contribution+"report",cookie=member))[0],401)
+        for asset in ("aportacion.html", "aportacion.js"):
+            self.assertEqual((await req("/"+asset))[0],200)
+        observed = []
+        original = engine_http.app
+        def observe_cookie(environ, start_response):
+            if environ.get("PATH_INFO") in (contribution+"claim", contribution+"complete", contribution+"revoke"):
+                observed.append(environ.get("HTTP_COOKIE", ""))
+            return original(environ,start_response)
+        engine_http.app = observe_cookie
+        try:
+            distributed.queue.submit(store,distributed.POOL,distributed.KIND,{"returns_bp":[9,-4,0]})
+            key = {"credential":credential}
+            status, _, data = await req(contribution+"claim","POST",key,member+"; "+session)
+            self.assertEqual(status,200)
+            job = json.loads(data)["job"]
+            result = dict(key,id=job["id"],token=job["token"],result=distributed.summarize([9,-4,0]))
+            self.assertEqual((await req(contribution+"complete","POST",result))[0],200)
+            status, _, data = await req(contribution+"report",cookie=session)
+            self.assertEqual((status,json.loads(data)["devices"][0]["verified_returns_24h"]),(200,3))
+            self.assertEqual((await req(contribution+"report","POST",{"after":"0"*24},session))[0],200)
+            self.assertEqual((await req(contribution+"report","POST",{"after":"0"*24},member))[0],401)
+            self.assertEqual((await req(contribution+"revoke","POST",key))[0],200)
+            self.assertEqual((await req(contribution+"claim","POST",key))[0],401)
+            self.assertEqual(observed,["","","",""])
+        finally:
+            engine_http.app = original
         self.assertEqual((await req("/api/state", cookie=member))[0], 401)
         self.assertEqual(
             (await req("/api/control", "POST", {"action": "halt"}, member))[0], 401
@@ -271,6 +333,26 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await req("/api/community/me", cookie=session + "; " + member))[0], 200
         )
+        for name in ("mi-cuenta.html", "mi-cuenta.js"):
+            self.assertEqual((await req("/" + name))[0], 200)
+        self.assertEqual((await req("/api/community/finance", cookie=session))[0], 401)
+        private_cookies = []
+        for email, label in (("a-private@example.org","Primera"), ("b-private@example.org","Segunda")):
+            status, hdr, _ = await req("/api/community/register","POST",
+                {"email":email, "password":secrets.token_urlsafe(24)})
+            self.assertEqual(status, 200)
+            cookie = hdr["Set-Cookie"].split(";")[0]
+            private_cookies.append(cookie)
+            status, _, _ = await req("/api/community/finance","POST",{
+                "action":"account", "id":"same", "name":label, "currency":"CHF",
+                "opening":"1.00", "kind":"cash", "date":"2026-01-01"},cookie)
+            self.assertEqual(status, 200)
+        for cookie, name in zip(private_cookies, ("Primera","Segunda")):
+            status, _, data = await req("/api/community/finance","POST",{"action":"export"},cookie)
+            self.assertEqual((status, json.loads(data)["records"][0]["record"]["name"]), (200, name))
+            self.assertEqual((await req("/api/personal-finance", cookie=cookie))[0], 401)
+        status, _, data = await req("/api/community/ranking",cookie=member)
+        self.assertEqual((status,json.loads(data)["participants"]),(200,1))
         status, _, data = await req(
             "/api/community/login",
             "POST",

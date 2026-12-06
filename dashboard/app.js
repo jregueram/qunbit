@@ -62,6 +62,247 @@
         + " · " + timestamp(state.asof) + " · " + format(state.pnl_chf, francs)
       : "Esperando una valoración de la cartera paper.";
   }
+  function marketComputeSection() {
+    const section = node("section", null, "market-compute");
+    const heading = node("h3", "Comparaciones de mercados");
+    const status = node("p", "Esperando una lectura del HP.", "market-compute-status");
+    const metrics = node("dl");
+    const sources = node("p", "", "market-compute-sources");
+    const sample = node("details");
+    sample.append(node("summary", "Ver muestra y recibo"));
+    const body = node("div");
+    sample.append(body);
+    sample.hidden = true;
+    section.append(heading, status, metrics, sources, sample);
+    const numeric = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 2});
+    const date = t => Number.isFinite(t) ? new Date(t * 1000).toLocaleString("es-ES") : "";
+    const has = Number.isFinite;
+    const age = (current, start) => {
+      if (!has(current) || !has(start) || start > current) return "";
+      const delta = Math.floor(current - start);
+      return delta < 60 ? delta + " s" : delta < 3600 ? Math.floor(delta / 60) + " min" : Math.floor(delta / 3600) + " h";
+    };
+    const names = {same_pair: "Mismo par entre plazas", cross_asset: "Diferenciales de activos distintos"};
+    let lastSampleAt;
+    function draw(data, asOf, failed = false) {
+      metrics.replaceChildren();
+      body.replaceChildren();
+      sources.textContent = "";
+      sample.hidden = true;
+      if (!data || failed) {
+        status.textContent = (failed ? "Sin conexión con el medidor." : "Medidor sin datos.") +
+          (has(lastSampleAt) ? " Última medición recibida el " + date(lastSampleAt) + "." : "");
+        return;
+      }
+      const measured = date(data.measured_at);
+      if (has(data.measured_at)) lastSampleAt = data.measured_at;
+      const stale = has(asOf) && has(data.measured_at) && asOf - data.measured_at > Math.max(15, 3 * (data.window_seconds || 1));
+      const live = data.state === "running" && measured && !stale;
+      const states = {running: live ? "En marcha" : "Última medición guardada", measuring: "Midiendo la primera ventana",
+        no_fresh_data: "Esperando cotizaciones recientes", stopped: "Medidor detenido"};
+      status.textContent = (states[data.state] || "Estado pendiente") +
+        (measured ? " · Medición del " + measured : "");
+      const add = (label, value, unit = "") => {
+        if (!has(value)) return;
+        const row = node("div");
+        row.append(node("dt", label), node("dd", numeric.format(value) + unit));
+        metrics.append(row);
+      };
+      if (live || measured) {
+        add(live ? "Comparaciones por segundo" : "Última tasa medida", data.per_second, " /s");
+        add("Media de los últimos 60 s", data.rolling_60s, " /s");
+        add("Comparaciones en 5 min", data.last_5m_count);
+        add("Mismo par entre plazas · 5 min", data.same_pair_count_5m);
+        add("Activos distintos · 5 min", data.cross_asset_count_5m);
+        add("Segundos procesados en 5 min", data.processed_seconds_5m, " s");
+      }
+      const parts = [];
+      if (has(data.window_count) && has(data.window_seconds) && measured)
+        parts.push("Última ventana: " + numeric.format(data.window_count) + " comparaciones en " + numeric.format(data.window_seconds) + " s.");
+      if (Array.isArray(data.sources) && data.sources.length)
+        parts.push("Plazas: " + data.sources.join(", ") + ".");
+      if (has(data.products)) parts.push(numeric.format(data.products) + " productos observados.");
+      if (has(data.newest_source_at)) {
+        const old = age(asOf, data.newest_source_at);
+        parts.push("Cotización más reciente: " + date(data.newest_source_at) + (old ? " (hace " + old + ")" : "") + ".");
+      }
+      if (has(data.oldest_source_at)) parts.push("Más antigua: " + date(data.oldest_source_at) + ".");
+      if (has(data.target_per_second)) parts.push("Objetivo: " + numeric.format(data.target_per_second) + " comparaciones/s.");
+      sources.textContent = parts.join(" ");
+      const s = data.sample;
+      if (s?.left && s?.right) {
+        sample.hidden = false;
+        body.append(node("p", (names[s.comparison] || "Comparación de cotizaciones") + " · " + s.left + " / " + s.right));
+        const facts = [];
+        if (s.quote) facts.push("Divisa " + s.quote);
+        if (has(s.left_spread_bps) && has(s.right_spread_bps))
+          facts.push("Diferenciales de cada plaza " + numeric.format(s.left_spread_bps) + " y " + numeric.format(s.right_spread_bps) + " pb");
+        if (has(s.difference_bps)) facts.push("Diferencia " + numeric.format(s.difference_bps) + " pb");
+        if (facts.length) body.append(node("p", facts.join(" · ")));
+        if (has(s.left_at) && has(s.right_at))
+          body.append(node("p", "Cotizaciones de la muestra · " + date(s.left_at) + " / " + date(s.right_at)));
+        if (s.receipt) body.append(node("p", "Recibo SHA-256 · " + s.receipt, "compute-receipt"));
+      }
+    }
+    return {section, draw};
+  }
+  function computeShareWidget() {
+    const card = node("section", null, "compute-share");
+    const header = node("header"), updated = node("small", "Consultando al HP…");
+    header.append(node("h2", "Cómputo del equipo"), updated);
+    const description = node("p", "Trabajos terminados en los últimos cinco minutos. El porcentaje corresponde al tiempo medido en revisiones paper.");
+    const rows = node("ul"), note = node("p", "", "compute-note");
+    const general = node("section");
+    const generalText = node("p", "", "compute-note");
+    general.append(node("h3", "Último cálculo general"), generalText);
+    general.hidden = true;
+    const market = marketComputeSection();
+    card.append(header, node("h3", "Actividad por dispositivo"), description, rows, note, general, market.section);
+    const toggle = node("button");
+    const feedback = node("small");
+    toggle.hidden = true;
+    const shareChoice=node("label"), shareInput=node("input");
+    shareInput.type="checkbox";
+    shareChoice.hidden=true;
+    shareChoice.append(shareInput,document.createTextNode(" Aportar a los cálculos mientras Qunbit está abierto"));
+    shareInput.onchange=()=>{
+      const bridge=window.QunbitLocalQwen;
+      if(bridge?.general)shareInput.checked=bridge.general(shareInput.checked?"start":"stop")==="on";
+    };
+    card.append(shareChoice,toggle,feedback);
+    function backgroundStatus() {
+      const bridge = window.QunbitLocalQwen;
+      shareChoice.hidden=!bridge?.general;
+      if(bridge?.general)shareInput.checked=bridge.general("status")==="on";
+      if (!bridge?.background) return;
+      toggle.hidden = false;
+      const active = bridge.background("status") === "on";
+      toggle.textContent = active ? "Detener cómputo en segundo plano" : "Aportar en segundo plano";
+      toggle.onclick = () => {
+        const response = bridge.background(active ? "stop" : "start");
+        feedback.textContent = ["on","off"].includes(response) ? "" : response;
+        setTimeout(backgroundStatus, 500);
+      };
+    }
+    const percent = new Intl.NumberFormat("es-ES", {style: "percent", maximumFractionDigits: 1});
+    const seconds = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 2});
+    const epoch = requestEpoch;
+    let lastRead = "";
+    let lastSnapshot = null;
+    function deviceRow(device, result, cached = false) {
+      const row = node("li"), heading = node("div"), metrics = node("dl", null, "device-metrics");
+      const presence = cached ? "Conexión sin confirmar" : device.online === true ? "Conectado" : device.online === false ? "Sin conexión reciente" : "Conexión sin confirmar";
+      heading.append(node("strong", device.name), node("small", presence, "device-presence"));
+      const windowMinutes = Number.isFinite(result.window_s) ? Math.round(result.window_s / 60) : 5;
+      const relative = t => {
+        if (!Number.isFinite(t) || !Number.isFinite(result.as_of) || t > result.as_of) return "";
+        const secondsAgo = Math.floor(result.as_of - t);
+        if (secondsAgo < 5) return "ahora";
+        if (secondsAgo < 60) return "hace " + secondsAgo + " s";
+        if (secondsAgo < 3600) return "hace " + Math.floor(secondsAgo / 60) + " min";
+        if (secondsAgo < 86400) return "hace " + Math.floor(secondsAgo / 3600) + " h";
+        return "hace " + Math.floor(secondsAgo / 86400) + " d";
+      };
+      function metric(label, reading, last, context) {
+        const cell = node("div"), title = node("dt", label);
+        const total = reading?.window_count;
+        const count = Number.isInteger(total) && total >= 0 ? total + " en " + windowMinutes + " min" : "Recuento sin datos";
+        const value = node("dd", count);
+        cell.append(title, value);
+        const age = cached && Number.isFinite(last) ? new Date(last*1000).toLocaleString("es-ES") : relative(last);
+        if (age) {
+          const latest = node("small", [context,age].filter(Boolean).join(" · "));
+          latest.title = new Date(last * 1000).toLocaleString("es-ES");
+          cell.append(latest);
+        } else if (reading && reading.last === null && total === 0) {
+          cell.append(node("small", "Sin recibo anterior disponible"));
+        }
+        metrics.append(cell);
+      }
+      const paper = device.paper, last = paper?.last;
+      const reported = Number.isFinite(last?.finished);
+      const stamp = reported ? last.finished : device.last_at;
+      const round = reported ? last.seq : device.last_seq;
+      const duration = reported ? last.duration_ms : device.last_ms;
+      const reviewContext = [Number.isInteger(round) ? "Ronda " + round : "Última revisión"];
+      if (Number.isFinite(duration)) reviewContext.push(seconds.format(duration / 1000) + " s");
+      metric("Revisiones paper", paper, stamp, reviewContext.join(" · "));
+      const generalJob = device.general?.last;
+      const generalContext = ["Último cálculo", generalJob?.instrument, generalJob?.source].filter(Boolean).join(" · ");
+      metric("Cálculos generales", device.general, generalJob?.finished, generalContext);
+      row.append(heading,metrics);
+      const offer = paper?.last_offer;
+      const offerEvents = {open:"ofrecida", expired_without_result:"vencida sin resultado recibido",
+        abstained:"con abstención comunicada", late:"con respuesta fuera de plazo", error:"con respuesta inválida o error local"};
+      if (offer && Number.isInteger(offer.seq) && offer.seq !== round && Object.hasOwn(offerEvents,offer.state)) {
+        const observation = offer.observation?.status === offer.state ? offer.observation : null;
+        const when = observation?.received ?? (offer.state === "open" ? offer.issued :
+          offer.state === "expired_without_result" ? offer.expires : null);
+        const at = cached && Number.isFinite(when) ? new Date(when*1000).toLocaleString("es-ES") : relative(when);
+        const parts = ["Revisión " + offer.seq + " " + offerEvents[offer.state],at];
+        if (Number.isFinite(observation?.duration_ms)) parts.push(seconds.format(observation.duration_ms/1000) + " s de inferencia");
+        row.append(node("small",parts.filter(Boolean).join(" · ")));
+      }
+      const validShare = Number.isFinite(device.pct) && device.pct >= 0 && device.pct <= 100;
+      if (validShare && Number.isFinite(device.ms) && device.ms > 0) {
+        const track=node("progress");
+        track.max=100;
+        track.value=device.pct;
+        track.setAttribute("aria-hidden","true");
+        row.append(node("small",percent.format(device.pct / 100) + " del tiempo de revisión · " +
+                        seconds.format(device.ms / 1000) + " s"),track);
+      } else if (Number.isFinite(device.last_pct) && Number.isInteger(device.last_seq)) {
+        row.append(node("small",percent.format(device.last_pct / 100) + " del tiempo de la ronda " + device.last_seq));
+      }
+      if (device.unmeasured > 0) row.append(node("small",device.unmeasured + " revisiones sin duración registrada"));
+      return row;
+    }
+
+
+    async function refresh() {
+      if (!card.isConnected || epoch !== requestEpoch) return;
+      if (!document.hidden && !card.hidden) {
+        backgroundStatus();
+        try {
+          const result = await api("qwen", {action: "compute_share"});
+          if (!card.isConnected || epoch !== requestEpoch) return;
+          if (!Array.isArray(result.devices)) throw Error("Respuesta incompleta");
+          const list = document.createDocumentFragment();
+          for (const device of result.devices) list.append(deviceRow(device,result));
+          rows.replaceChildren(list);
+          lastSnapshot = {devices:result.devices, as_of:result.as_of, window_s:result.window_s};
+          market.draw(result.market_comparisons, result.as_of);
+          const batch = result.general;
+          general.hidden = !batch;
+          if (batch) {
+            generalText.textContent = batch.worker+" calculó "+batch.count+" variaciones de "+batch.instrument+
+              " en "+batch.source+". "+batch.positive+" fueron positivas. Intervalo observado: "+
+              seconds.format(batch.minimum_bp/100)+" % a "+seconds.format(batch.maximum_bp/100)+
+              " %. Datos hasta "+new Date(batch.end*1000).toLocaleString("es-ES")+"."+
+              (Number.isFinite(batch.finished) ? " Trabajo terminado el "+new Date(batch.finished*1000).toLocaleString("es-ES")+"." : "");
+          }
+          note.textContent = result.devices.some(d => Number.isFinite(d.pct))
+            ? "" : "Sin revisiones paper con duración medida en esta ventana.";
+          lastRead = new Date().toLocaleTimeString("es-ES");
+          updated.textContent = "Actualizado a las " + lastRead;
+        } catch {
+          if (!card.isConnected || epoch !== requestEpoch) return;
+          market.draw(null, null, true);
+          if (lastSnapshot) {
+            rows.replaceChildren(...lastSnapshot.devices.map(d => deviceRow(d,lastSnapshot,true)));
+          } else {
+            rows.replaceChildren();
+            general.hidden = true;
+          }
+          updated.textContent = lastRead ? "Sin actualizar desde las " + lastRead : "Datos del HP pendientes";
+          note.textContent = lastSnapshot ? "Se muestran los trabajos de la última lectura a las " + lastRead + "." : "Esperando la primera lectura del HP.";
+        }
+      }
+      if (card.isConnected && epoch === requestEpoch) setTimeout(refresh, 5000);
+    }
+    queueMicrotask(refresh);
+    return card;
+  }
   function algorithmSummary() {
     const card=node("section",null,"priority-analysis");
     card.append(node("h2","Análisis del algoritmo"));
@@ -102,10 +343,10 @@
     const notify=text=>window.dispatchEvent(new CustomEvent("qunbit-turn-update",{detail:text}));
     if(d.status==="error"){deviceTurn=null;notify(d.text||"La respuesta local ha fallado.");return;}
     if(d.status!=="answer" || typeof d.text!=="string" || !d.text.trim())return;
-    turn.answer=d.text;turn.saving=true;
+    turn.answer=d.text;if(d.model)turn.model=d.model;turn.saving=true;
     notify("Guardando la conversación en el HP…");
     try{
-      await api("qwen",{action:"device_turn",id:turn.id,question:turn.question,answer:turn.answer});
+      await api("qwen",{action:"device_turn",id:turn.id,question:turn.question,answer:turn.answer,...(turn.model?{model:turn.model}:{})});
       deviceTurn=null;notify("Conversación guardada.");
     }catch(error){
       turn.saving=false;notify("Respuesta disponible en la tablet. Pendiente de guardar en el HP.");
@@ -122,14 +363,15 @@
     const panel = document.createElement("section");
     panel.className = "card";
     panel.id = "qwen-widget";
-    panel.innerHTML = `<h2>Habla con Qwen</h2>
-      <section class="qwen-feed" aria-label="Actividad reciente"><h3>Actividad reciente</h3>
-        <article class="qwen-latest-trade" hidden><h4>Última operación paper</h4><div></div></article>
-        <ol></ol><p role="status"></p><button hidden type="button">Ver actividad anterior</button></section>
-      <div role="log" aria-label="Conversación con Qwen" aria-live="polite" class="qwen-chat"></div>
+    panel.innerHTML = `<h2>Habla con el equipo</h2>
+      <div role="log" aria-label="Conversación con el equipo" aria-live="polite" class="qwen-chat"></div>
       <form class="qwen-compose"><label>Tu pregunta<input maxlength="600" required placeholder="¿Por qué esperaste para comprar?"></label>
-      <button type="submit">Enviar</button></form>
+      <button type="submit">Enviar</button>
+      <label class="qwen-device-choice" hidden><input type="checkbox"> Responder con el modelo de este dispositivo</label></form>
       <p class="qwen-status" role="status"></p><button class="qwen-install" hidden>Preparar Qwen en esta tablet</button>
+      <section class="qwen-feed" aria-label="Actividad reciente"><h3>Actividad reciente</h3>
+        <article class="qwen-latest-trade" hidden><h4>Última operación simulada</h4><div></div></article>
+        <div class="qwen-recent-fills" hidden></div><ol></ol><p role="status"></p><button hidden type="button">Ver actividad anterior</button></section>
       <details class="qwen-activity"><summary>Decisiones y actividad</summary><p class="qwen-audit"></p>
         <div class="qwen-decisions"></div>
         <details><summary>Reglas, trabajos y propuestas</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
@@ -138,13 +380,16 @@
     const note=panel.querySelector(".qwen-audit"), chat=panel.querySelector("[role=log]"),
       feedback=panel.querySelector(".qwen-status"), install=panel.querySelector(".qwen-install");
     if(deviceTurn && deviceTurn.epoch!==requestEpoch)deviceTurn=null;
+    const deviceChoice=form.querySelector(".qwen-device-choice");
     let local=window.QunbitLocalQwen;
     const activity=panel.querySelector(".qwen-activity");
     const feed=panel.querySelector(".qwen-feed"), stream=feed.querySelector("ol"),
       earlier=feed.querySelector("button"), announcement=feed.querySelector("[role=status]");
     const timeline=new Map();
     const pinned=feed.querySelector(".qwen-latest-trade");
-    let before=null, fetching=false, initialized=false, pinnedId;
+    const recentFills=feed.querySelector(".qwen-recent-fills");
+    let recentIds=new Set(), recentSignature="", pinnedSignature="";
+    let before=null, fetching=false, initialized=false, pinnedId, campaign;
     const visibleReceipts=new Set();
     const seen=typeof IntersectionObserver!=="undefined" ? new IntersectionObserver(entries=>{
       for(const entry of entries){
@@ -160,10 +405,77 @@
         else visibleReceipts.delete(el);
       }
     }
-    function eventContent(item){
+    function presentActivity(item){
+      if(!item || item.title!=="Segunda opinión de Qwen")return item;
+      // Older HPs sent the same label for pretrade and shadow records without a policy identifier.
+      const text = (value) => typeof value==="string" ? value.replace(/Qwen está revisando/g,"El HP está revisando")
+        .replace(/\s*Esta comparación sirve para evaluar el modelo\./g,"").trim() : value;
+      const caption="Revisión registrada en el HP";
+      return {...item, title:caption, headline:caption, summary:text(item.summary || item.detail),
+        detail:[text(item.detail),"Este registro antiguo no identifica el modelo ni la etapa de la revisión."].filter(Boolean).join(" ")};
+    }
+    function participation(proof){
+      if(!proof || proof.policy!=="hp-specialists-on-demand-v1")return null;
+      const entries=Array.isArray(proof.participants)?proof.participants:[];
+      const box=node("details",null,"proposal-participants");
+      const count=new Set(entries.map(p=>p.model)).size;
+      box.append(node("summary","Especialistas de la propuesta · "+count+(count===1?" modelo con aportación":" modelos con aportación")));
+      const roleNames = ids => ids.map(id=>{
+        const a=agents.find(item=>item.id===id);
+        return a ? id+" · "+a.name : String(id);
+      }).join("; ");
+      if(proof.requested_roles?.length)
+        box.append(node("p","Roles pertinentes · "+roleNames(proof.requested_roles)));
+      if(proof.queued_roles?.length && proof.queue_receipt)
+        box.append(node("p","Solicitud de cálculo registrada para después · "+roleNames(proof.queued_roles)));
+      if(entries.length){
+        const list=node("ul");
+        const origins={prior_verified_observation:"Observación anterior verificada",historical:"Contexto de un ciclo anterior",prior:"Contexto de un ciclo anterior",prior_cycle:"Contexto de un ciclo anterior",
+          verified_history:"Evidencia histórica verificada",current:"Dictamen específico de esta propuesta",
+          proposal:"Dictamen específico de esta propuesta",proposal_specific:"Dictamen específico de esta propuesta",
+          retrieval:"Recuperación de evidencia",embedding:"Recuperación de evidencia"};
+        for(const row of entries){
+          const info=[row.model,row.kind==="embedding"?"Memoria vectorial":"Razonamiento"];
+          if(row.origin)info.push(origins[row.origin] || String(row.origin).replaceAll("_"," "));
+          if(row.roles?.length)info.push("Roles "+roleNames(row.roles));
+          if(row.cycle!=null)info.push("Ciclo "+row.cycle);
+          if(Number.isFinite(row.finished))info.push(new Date(row.finished*1000).toLocaleString("es-ES"));
+          const item=node("li",info.join(" · "));
+          for(const observation of row.observations || []){
+            const note=[observation.cycle!=null?"Ciclo "+observation.cycle:null];
+            if(observation.data_at)note.push("Fuente del "+new Date(typeof observation.data_at==="number"?observation.data_at*1000:observation.data_at).toLocaleString("es-ES"));
+            if(Number.isFinite(observation.finished))note.push("Revisión del "+new Date(observation.finished*1000).toLocaleString("es-ES"));
+            if(observation.effect==="risk_veto")note.push("Confirmó un veto de riesgo");
+            if(observation.effect==="context")note.push("Aportó contexto");
+            if(observation.summary)note.push(observation.summary);
+            item.append(node("small",note.filter(Boolean).join(" · ")));
+          }
+          list.append(item);
+        }
+        box.append(list);
+      }else{
+        box.append(node("p",proof.passed_controls
+          ? "La operación pasó los controles del motor. En esta propuesta no consta una aportación de un modelo local."
+          : "En esta propuesta no consta una aportación de un modelo local."));
+      }
+      if(proof.request_id)box.append(node("small","Identificador de la propuesta · "+proof.request_id));
+      if(proof.proposal_hash)box.append(node("small","Huella de la propuesta · "+proof.proposal_hash));
+      if(proof.digest)box.append(node("small","Huella del recibo · "+proof.digest));
+      return box;
+    }
+    function eventContent(raw){
+      const item=presentActivity(raw);
       const time=node("time",new Date(item.at*1000).toLocaleString());
       time.dateTime=new Date(item.at*1000).toISOString();
-      return [time,node("strong",item.title),node("p",item.detail)];
+      const parts=[time,node("strong",item.headline || item.title),node("p",item.summary || item.detail)];
+      if(item.summary && item.detail && item.summary !== item.detail){
+        const details=node("details");
+        details.append(node("summary","Ver el detalle"),node("p",item.detail));
+        parts.push(details);
+      }
+      const proof=participation(item.routing_evidence);
+      if(proof)parts.push(proof);
+      return parts;
     }
     async function readActivity(older=false){
       if(fetching || document.hidden || (older && before===null))return;
@@ -172,40 +484,79 @@
       try{
         const data=await api("qwen",older?{action:"activity",before}:{action:"activity"});
         if(!Array.isArray(data.items))throw new Error("No se pudo leer la actividad.");
+        if(campaign!==data.campaign_started){
+          if(initialized){
+            timeline.clear();
+            visibleReceipts.clear();
+            stream.replaceChildren();
+            recentFills.replaceChildren();
+            recentFills.hidden=true;
+            pinned.hidden=true;
+            pinnedId=null;
+            pinnedSignature="";
+            recentSignature="";
+            recentIds.clear();
+            before=null;
+            initialized=false;
+          }
+          campaign=data.campaign_started;
+          if(older)return;
+        }
         const wasReading=stream.scrollTop>1;
         const anchor=wasReading && [...stream.children].find(el=>el.offsetTop+el.offsetHeight>stream.scrollTop);
         const position=anchor?anchor.offsetTop-stream.scrollTop:0;
         const overlap=data.items.some(item=>timeline.has(item.id));
         if(older || !initialized || (data.items.length && !overlap))before=data.next??null;
         const previousPin=pinnedId;
+        let fillsChanged=false;
+        if(!older && Array.isArray(data.latest_trades)){
+          const fills=data.latest_trades.slice(1);
+          const signature=JSON.stringify(fills);
+          if(signature!==recentSignature){
+            recentSignature=signature;
+            recentIds=new Set(fills.map(item=>item.id));
+            recentFills.replaceChildren(...fills.map(item=>{
+              const entry=node("article");
+              entry.append(...eventContent(item));
+              return entry;
+            }));
+            recentFills.hidden=!fills.length;
+            fillsChanged=true;
+          }
+        }
         if(!older && Object.hasOwn(data,"latest_trade")){
           const trade=data.latest_trade;
           pinnedId=trade?.id;
-          if(pinnedId!==previousPin){
+          const signature=JSON.stringify(trade || null);
+          if(signature!==pinnedSignature){
+            pinnedSignature=signature;
             pinned.querySelector("div").replaceChildren(...(trade?eventContent(trade):[]));
             pinned.hidden=!trade;
             pinned.dataset.receipt=pinnedId||"";
             if(trade)seen?.observe(pinned);
           }
         }
-        let added=0;
-        for(const item of data.items){
+        let added=0, change="";
+        for(const raw of data.items){
+          const item=presentActivity(raw);
           const previous=timeline.get(item.id);
-          if(previous && previous.at===item.at && previous.title===item.title && previous.detail===item.detail)continue;
+          const signature=JSON.stringify(item);
+          if(previous?.signature===signature)continue;
+          if(!change)change=(previous?"Actividad actualizada · ":"Nueva actividad · ")+(item.headline || item.title);
           const el=node("li");
           el.append(...eventContent(item));
           if(item.kind==="consensus"){el.dataset.receipt=item.id;seen?.observe(el);}
           if(previous){seen?.unobserve(previous.el);visibleReceipts.delete(previous.el);}
-          timeline.set(item.id,{at:item.at,id:item.id,title:item.title,detail:item.detail,el});added++;
+          timeline.set(item.id,{at:item.at,id:item.id,signature,el});added++;
         }
-        if(added || previousPin!==pinnedId){
-          const entries=[...timeline.values()].filter(item=>item.id!==pinnedId).sort((a,b)=>b.at-a.at || String(b.id).localeCompare(String(a.id)));
+        if(added || fillsChanged || previousPin!==pinnedId){
+          const entries=[...timeline.values()].filter(item=>item.id!==pinnedId && !recentIds.has(item.id)).sort((a,b)=>b.at-a.at || String(b.id).localeCompare(String(a.id)));
           stream.replaceChildren(...entries.map(entry=>entry.el));
           if(anchor?.isConnected)stream.scrollTop=anchor.offsetTop-position;
           else if(!wasReading)stream.scrollTop=0;
         }
         if(!timeline.size)announcement.textContent="Aún no hay actividad registrada.";
-        else if(added && !older && initialized)announcement.textContent="Nueva actividad: "+data.items[0].title;
+        else if(added && !older && initialized)announcement.textContent=change;
         else if(!initialized || older)announcement.textContent="";
         initialized=true;
         earlier.hidden=before===null;
@@ -219,20 +570,38 @@
       const items=turns.slice();
       const pending=deviceTurn?.epoch===requestEpoch ? deviceTurn : null;
       if(pending&&!items.some(t=>t.id===pending.id && t.role==="user"))
-        items.push({role:"user",text:pending.question});
+        items.push({role:"user",id:pending.id,text:pending.question});
       if(pending?.answer&&!items.some(t=>t.id===pending.id && t.role!=="user"))
-        items.push({role:"assistant",text:pending.answer});
+        items.push({role:"assistant",id:pending.id,source:"android",model:pending.model,text:pending.answer});
       const signature=JSON.stringify(items);
       if(signature!==chatSignature){
         chatSignature=signature;
+        const previousScroll=chat.scrollTop;
         const atEnd=chat.scrollHeight-chat.scrollTop-chat.clientHeight<24;
+        const turnKey=t=>t.id ? t.role+"/"+t.id : "";
+        const remaining=new Set(items.map(turnKey));
+        const bounds=chat.getBoundingClientRect();
+        const visible=!atEnd && Array.from(chat.children).find(el=>{
+          if(!el.dataset.turn || !remaining.has(el.dataset.turn))return false;
+          const rect=el.getBoundingClientRect();
+          return rect.bottom>bounds.top+chat.clientTop && rect.top<bounds.bottom;
+        });
+        const offset=visible ? visible.getBoundingClientRect().top-bounds.top : 0;
+        let retained=null;
         chat.replaceChildren(...items.map(t=>{
           const message=node("article",null,t.role==="user"?"qwen-user":"qwen-assistant");
-          message.append(node("strong",t.role==="user"?"Tú":"Qwen"),node("p",t.text));
+          message.dataset.turn=turnKey(t);
+          if(visible && message.dataset.turn===visible.dataset.turn)retained=message;
+          message.append(node("strong",t.role==="user"?"Tú":
+            (t.model || (t.source==="android"
+            ?"IA local · Android"
+            :"Equipo IA · HP"))),node("p",t.text));
           return message;
         }));
         if(!items.length)chat.append(node("p","Pregúntame por la última operación o por una decisión que quieras entender."));
         if(atEnd)chat.scrollTop=chat.scrollHeight;
+        else if(retained)chat.scrollTop+=retained.getBoundingClientRect().top-chat.getBoundingClientRect().top-offset;
+        else chat.scrollTop=previousScroll;
       }
       button.disabled=Boolean(serverBusy || pending);
       chat.setAttribute("aria-busy",String(button.disabled));
@@ -241,6 +610,8 @@
       const d=event.detail||{};
       if(d.id)return;
       deviceState=d.status;
+      deviceChoice.hidden=deviceState!=="ready";
+      if(deviceChoice.hidden)deviceChoice.querySelector("input").checked=false;
       install.hidden=deviceState!=="missing" && deviceState!=="error";
       feedback.textContent=d.text || (deviceState==="ready"?"Qwen está listo en esta tablet.":"");
     }
@@ -287,7 +658,7 @@
       clearTimeout(timer);
       try {
         const d=await api("qwen");
-        note.textContent=(d.last ? "Última auditoría de Qwen "+new Date(d.last*1000).toLocaleString()+" · " : "")+
+        note.textContent=(d.last ? "Última auditoría del HP "+new Date(d.last*1000).toLocaleString()+" · " : "")+
           (d.audit.incidents_reviewed||0)+" incidencias revisadas · "+d.rules.filter(r=>r.status==="active").length+" reglas activas";
         panel.querySelector(".qwen-decisions").replaceChildren(...d.decisions.map(item=>{
           const card=node("article",null,"qwen-decision");
@@ -297,21 +668,21 @@
         const decisions=panel.querySelector(".qwen-decisions");
         decisions.prepend(node("h3","Propuestas que está evaluando"));
         const latest=document.createElement("div");
-        latest.append(node("h3","Lo último que revisé en la cartera simulada"));
+        latest.append(node("h3","Revisiones de la cartera simulada"));
         if(!d.recent.length) latest.append(node("p","Todavía no me ha llegado ninguna compra ni venta para revisar."));
         for(const r of d.recent){
           const label=r.side==="buy"?"compra":"venta";
-          const sources=[...new Set(r.physical.map(x=>x.provider).filter(Boolean))];
+          const sources=[...new Set((r.physical || []).map(x=>x.provider).filter(Boolean))];
           latest.append(node("p",new Date(r.at*1000).toLocaleTimeString()+" · "+r.market+" · "+
-            (r.action==="wait"?"He pedido esperar. La regla que probamos aconseja aplazar esta compra.":r.action==="pass"?"El bot propuso una "+label+" y mis reglas permiten seguir adelante.":"El resultado de mi revisión está pendiente.")+" "+
+            (r.action==="wait"?"La propuesta de "+label+" quedó en espera.":r.action==="pass"?"La propuesta de "+label+" pasó a los siguientes controles.":"La revisión está pendiente.")+" "+
             (sources.length?"Tenía resultados de "+sources.join(", ")+".":"Solo tenía los datos del bot. En ese momento no había un resultado cuántico reciente.")));
           const review=r.model_review;
-          if(review?.opinion){
-            const verdict=review.opinion==="WAIT"?"esperar":"seguir adelante";
-            latest.append(node("small","Segunda opinión del modelo local: "+verdict+
-              (review.state==="timely"?". El precio seguía vigente al responder.":". El precio o el dictamen cuántico ya había caducado.")+
-              " Se registra para compararla con el motor."));
+          if(review?.state){
+            if(review.title)latest.append(node("strong",review.title));
+            latest.append(node("small",review.detail || "El modelo y la etapa de esta revisión no están identificados."));
           }
+          const proof=participation(r.proposal_routing);
+          if(proof)latest.append(proof);
         }
         decisions.prepend(latest);
         const reading=d.audit.public_research;
@@ -337,7 +708,7 @@
         decisionContext=(d.recent||[]).slice(0,3).map(r=>[r.market,r.side,r.action,new Date(r.at*1000).toISOString()].join(" ")).join("\n");
         serverBusy=d.busy;
         drawChat();
-        if(!deviceTurn && !local)feedback.textContent=d.busy?"Qwen está preparando tu respuesta.":"";
+        if(!deviceTurn && (!local || d.busy))feedback.textContent=d.busy?"El equipo del HP está preparando tu respuesta.":"";
         shownRevision=requestedRevision;
         if (panel.isConnected) timer=setTimeout(checkWidget,d.busy?3000:15000);
       } catch(e) { note.textContent=err(e); drawChat(); if(panel.isConnected) timer=setTimeout(checkWidget,30000); }
@@ -358,7 +729,7 @@
       const question=input.value.trim();
       button.disabled=true;
       try {
-        if(local && deviceState==="ready"){
+        if(local && deviceState==="ready" && deviceChoice.querySelector("input").checked){
           deviceTurn={id,question,epoch:requestEpoch};
           local.ask(JSON.stringify({id,question,context:decisionContext}));
           feedback.textContent="Qwen está preparando tu respuesta en la tablet.";
@@ -395,7 +766,7 @@
         if(seq!==sequence)return;
         snapshot=data.snapshot;
         records.replaceChildren(...data.items.map(item=>{
-          const li=node("li");li.append(node("strong",item.title),node("p",item.detail),node("small",new Date(item.at*1000).toLocaleString()));return li;
+          const li=node("li");li.append(...eventContent(item));return li;
         }));
         counter.textContent=data.total ? (offset+1)+"–"+(offset+data.items.length)+" de "+data.total : "Todavía no hay registros de este tipo.";
         prev.disabled=!offset;next.disabled=data.next_offset===null;
@@ -406,7 +777,7 @@
     const restartHistory=()=>{offset=0;snapshot=null;readHistory();};
     kind.onchange=restartHistory;
     historyPanel.ontoggle=()=>{if(historyPanel.open)restartHistory();};
-    historyPanel.append(node("summary","Historial completo de Qwen"),label,counter,records,prev,next);
+    historyPanel.append(node("summary","Historial completo del equipo"),label,counter,records,prev,next);
     activity.append(historyPanel);
     const monitor=document.createElement("details");
     monitor.innerHTML=`<summary>Intervenciones de Codex</summary><p></p><pre style="white-space:pre-wrap"></pre>
@@ -561,7 +932,7 @@
         ? "Elige la contraseña con la que accederás a Qunbit."
         : register
           ? "Crea tu cuenta con el correo del propietario y una contraseña de Qunbit."
-          : "Accede a tu cartera y a la actividad del bot.";
+          : "Consulta tus cuentas, tu cartera paper y las respuestas del equipo IA.";
     $("#email-field").hidden = identityReady;
     $("#email").required = !identityReady;
     $("#email").disabled = identityReady;
@@ -578,6 +949,7 @@
       if (selected) $(id).setAttribute("aria-current", "page");
       else $(id).removeAttribute("aria-current");
     }
+    showBiometricControls();
     $("#auth-submit").textContent = register
       ? "Crear cuenta"
       : "Entrar en Qunbit";
@@ -645,7 +1017,25 @@
     $("#remember-login").checked = false;
     $("#google").href = "/auth/google/start?remember=0";
     authMode();
+    checkBiometrics();
     start(false);
+  }
+  function showHpRelease(current) {
+    const notice=document.getElementById("hp-release-notice");
+    if (!notice || location.hostname!=="127.0.0.1" || !current.ai_engine_version) return;
+    const release=current.verified_android_release;
+    const message="Motor IA del HP · "+current.ai_engine_version+
+      (release ? " · Actualización Android disponible: "+release.versionName : "");
+    if(notice.textContent!==message)notice.textContent=message;
+    notice.hidden=false;
+  }
+  if(location.hostname==="127.0.0.1"){
+    const updateRelease=async()=>{
+      if(document.hidden || !who)return;
+      try{showHpRelease(await api("config"));}catch{/* The next visible check retries. */}
+    };
+    setInterval(updateRelease,60000);
+    document.addEventListener("visibilitychange",updateRelease);
   }
   async function start(checkSession = true) {
     if (checking || accountBusy || who) return;
@@ -656,6 +1046,7 @@
       const current = await api("config");
       if (epoch !== requestEpoch || who || accountBusy) return;
       config = current;
+      showHpRelease(current);
       connectionStatus(config.engine_connected === false && !config.service_pending ? engineUnavailable : "");
       if (connectionIssue || config.service_pending || !checkSession) return;
       try {
@@ -673,6 +1064,44 @@
       $("#connect-retry").disabled = false;
     }
   }
+  let bioState = "unavailable";
+  function showBiometricControls() {
+    $("#bio-unlock").hidden = Boolean(who) || bioState !== "enabled" || $("#back-login").getAttribute("aria-current") !== "page";
+    $("#bio-enroll-field").hidden = Boolean(who) || bioState !== "available" || $("#back-login").getAttribute("aria-current") !== "page";
+    if ($("#bio-enroll-field").hidden) $("#bio-enroll").checked = false;
+  }
+  function checkBiometrics() {
+    const current = window.QunbitBiometric?.status();
+    if (["enabled","available","unavailable"].includes(current)) bioState = current;
+    showBiometricControls();
+  }
+  window.addEventListener("qunbit-biometric-ready", checkBiometrics);
+  window.addEventListener("qunbit-biometric", ({detail}) => {
+    if (!detail) return;
+    if (["enabled","available","unavailable"].includes(detail.status)) bioState = detail.status;
+    if (detail.message) $(who ? "#message" : "#access-msg").textContent = detail.message;
+    showBiometricControls();
+    if (detail.status === "unlocked" && !who) start(true);
+  });
+  $("#bio-unlock").onclick = () => window.QunbitBiometric?.unlock();
+  function enrollAfterPassword() {
+    return new Promise(resolve => {
+      function finish(message) {
+        clearTimeout(timer);
+        window.removeEventListener("qunbit-biometric", receive);
+        resolve(message);
+      }
+      function receive({detail}) {
+        if (detail && ["enabled","cancelled","error","expired","unavailable"].includes(detail.status)) {
+          finish(detail.status === "enabled" ? "" : "Has entrado con tu contraseña. La biometría no se ha activado.");
+        }
+      }
+      const timer=setTimeout(()=>finish("La confirmación biométrica ha caducado. Has entrado con tu contraseña."),90000);
+      window.addEventListener("qunbit-biometric",receive);
+      window.QunbitBiometric.enable();
+    });
+  }
+  checkBiometrics();
   $("#connect-retry").onclick = start;
   async function enter(user) {
     if (!user?.email && !user?.username) return;
@@ -684,6 +1113,7 @@
     $("#access-msg").textContent = "";
     $("#access").hidden = true;
     $("#terminal").hidden = false;
+    checkBiometrics();
     if (!routes.has(location.hash.slice(1)))
       history.replaceState(null, "", "#inicio");
     const bankEpoch=requestEpoch;
@@ -741,7 +1171,13 @@
         }
         throw e;
       }
+      let biometricMessage="";
+      if (!reg && $("#bio-enroll").checked && bioState === "available" && window.QunbitBiometric) {
+        $("#access-msg").textContent="Confirma tu identidad en el diálogo de Android.";
+        biometricMessage=await enrollAfterPassword();
+      }
       await enter(user);
+      if (biometricMessage) $("#message").textContent=biometricMessage;
     } catch (e) {
       if (!e.status || e.status >= 500) {
         $("#access-msg").textContent = "La respuesta al formulario se interrumpió. Comprueba el estado antes de volver a enviarlo.";
@@ -755,6 +1191,7 @@
   $("#logout").onclick = async () => {
     try {
       await api("logout", {});
+      window.QunbitBiometric?.forget();
       history.replaceState(null, "", "#acceso");
       clearScreen();
     } catch (e) {
@@ -976,6 +1413,31 @@
       return out;
     }
     const {evidence:e, quantum:q} = learningData;
+    const study = e.specialist_trial;
+    const studyTitle = "Aportación económica de los especialistas";
+    if (study?.protocol === "specialist-postseal-book-v1") {
+      const chf = value => Number.isFinite(value)
+        ? value.toLocaleString("es-ES", {minimumFractionDigits: 2, maximumFractionDigits: 2}) + " CHF"
+        : "Pendiente de medición";
+      const lines = [
+        "Compras simuladas evaluadas a 15 minutos con un libro posterior al voto.",
+        "Oportunidades registradas · " + study.opportunities + " · con especialista · " + study.specialist +
+          " · decisiones distintas · " + study.changed_decisions,
+        "Pares valorados · " + study.priced + " · pendientes · " + study.pending +
+          " · sin entrada a tiempo · " + study.missing_entry + " · sin salida a tiempo · " + study.missing_exit +
+          " · descartados por precio o recibo · " + (study.invalid_price + study.invalid_receipt),
+      ];
+      if (study.priced) {
+        lines.push("Control con reglas · " + chf(study.baseline_chf) + " · con especialistas · " + chf(study.committee_chf));
+        lines.push("Diferencia tras costes de negociación · " + chf(study.incremental_chf));
+        lines.push("Diferencia tras incorporar el coste de cómputo · " + chf(study.after_compute_incremental_chf));
+      } else {
+        lines.push("El resultado económico queda pendiente del primer par con precios válidos de entrada y salida.");
+      }
+      group(studyTitle, lines);
+    } else {
+      group(studyTitle, ["La medición de compras con precios posteriores al voto está pendiente de lectura."]);
+    }
     out.append(UI.optimizerPanel(e.optimizer, q));
     const when = n => new Date(n*1000).toLocaleString("es-ES");
     const pct = n => Number.isFinite(n) ? (100*n).toLocaleString("es-ES",{maximumFractionDigits:3})+" %" : "pendiente";
@@ -1029,6 +1491,52 @@
     return out;
   }
 
+  const agentSkillRequests = new Map();
+  let agentSkillEpoch;
+  function loadAgentSkills(role, force = false) {
+    const epoch = requestEpoch;
+    if (epoch !== agentSkillEpoch) {
+      agentSkillRequests.clear();
+      roleSkillChecks.clear();
+      agentSkillEpoch = epoch;
+    }
+    if (!who || !online) return Promise.reject(new Error("HP sin conexión"));
+    const key = role == null ? "all" : String(role);
+    const cached = agentSkillRequests.get(key);
+    if (cached?.pending || (!force && cached?.expires > Date.now())) return cached.promise;
+    const request = {pending: true, expires: 0};
+    const payload = role == null ? {action: "installed_skills"} : {action: "role_skills", role: Number(role)};
+    request.promise = api("qwen", payload).then(data => {
+      if (epoch !== requestEpoch || !Array.isArray(data.skills)) throw new Error("Registro sin lectura");
+      request.expires = Date.now() + (data.state === "ready" || data.state === "cached" ? 60000 : 10000);
+      return data;
+    }).finally(() => { request.pending = false; });
+    agentSkillRequests.set(key, request);
+    return request.promise;
+  }
+  const roleSkillChecks = new Map();
+  function roleSkillCheck(role, skill, start = false) {
+    const epoch = requestEpoch;
+    if (!who || !online) return Promise.reject(new Error("HP sin conexión"));
+    const key = String(role) + "/" + skill;
+    let entry = roleSkillChecks.get(key);
+    if (!entry || entry.epoch !== epoch) {
+      entry = {epoch, expires: 0, pending: null, data: null};
+      roleSkillChecks.set(key, entry);
+    }
+    if (entry.pending) return entry.pending;
+    if (!start && entry.expires > Date.now()) return Promise.resolve(entry.data);
+    const action = start ? "run_role_skill" : "role_skill_receipt";
+    entry.pending = api("qwen", {action, role: Number(role), skill}).then(data => {
+      if (requestEpoch !== epoch || (data.receipt &&
+          (data.receipt.role !== Number(role) || data.receipt.skill !== skill)))
+        throw new Error("El recibo no corresponde a esta consulta.");
+      entry.data = data;
+      entry.expires = Date.now() + (data.state === "running" ? 1800 : 20000);
+      return data;
+    }).finally(() => { entry.pending = null; });
+    return entry.pending;
+  }
   function loadCapabilities() {
     if (!cataloguePromise) {
       cataloguePromise = api("hybrid/capabilities").catch(error => {
@@ -1080,7 +1588,7 @@
     $(".heading .eyebrow").textContent = personal ? "Finanzas personales" : "Inversión paper";
     if (personal) {
       if (changed) disposeCharts();
-      PersonalFinance.mount($("#view"), route, api,{qwen:qwenWidget,analysis:algorithmSummary});
+      PersonalFinance.mount($("#view"), route, api,{qwen:qwenWidget,compute:computeShareWidget,analysis:algorithmSummary});
       previousRoute = route;
       return;
     }
@@ -1147,6 +1655,9 @@
       loadCommittees: () => api("committee/opportunities"),
       capabilityPanel: route === "agentes" ? document.getElementById("hybrid-capabilities") : null,
       loadCapabilities,
+      loadAgentSkills,
+      roleSkillCheck,
+      openedSkills: new Set(changed ? [] : [...document.querySelectorAll("#view [data-agent-skills][open]")].map(el => el.dataset.agentSkills)),
       productPanel,
       state,
       stats,
@@ -1183,12 +1694,16 @@
       const control = exportControl(route === "actividad" ? "operations" : "learning");
       content.insertBefore(control, content.firstElementChild?.nextSibling || null);
     }
+    const readingChat=!changed && route==="resumen" ? document.querySelector("#priority-panels .qwen-chat") : null;
+    const chatTop=readingChat?.scrollTop;
+    const pageTop=window.scrollY;
+    const chatFocus=readingChat?.closest("#qwen-widget")?.contains(active) ? active : null;
     if (route === "resumen") {
       let priority=document.getElementById("priority-panels");
       if (!priority) {
         priority=node("div",null,"priority-panels");
         priority.id="priority-panels";
-        priority.append(qwenWidget(),algorithmSummary());
+        priority.append(qwenWidget(),computeShareWidget(),algorithmSummary());
       }
       const capital = content.querySelector(".capital-sheet");
       priority.querySelector(".capital-sheet")?.remove();
@@ -1196,6 +1711,11 @@
       content.prepend(priority);
     }
     $("#view").replaceChildren(content);
+    if(readingChat?.isConnected){
+      readingChat.scrollTop=chatTop;
+      chatFocus?.focus({preventScroll:true});
+      if(window.scrollY!==pageTop)window.scrollTo(0,pageTop);
+    }
     for (const el of content.querySelectorAll("[data-verdict-disclosure]")) {
       if (disclosures.has(el.dataset.verdictDisclosure)) el.open = true;
     }

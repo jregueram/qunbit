@@ -168,6 +168,11 @@ def cycle(project, directory, clock=time.time, *, continuous=False):
                     updated=excluded.updated,state=excluded.state,reason=excluded.reason""",(name,now,now,state,reason))
             from learning.qwen_cost_experiment import report as cost_experiment
             trials["prior_day_cost_study"]=cost_experiment(directory,now)
+            from learning.team_forward import report as committee_forward
+            try:
+                trials["team_forward"]=committee_forward(directory,now)
+            except (OSError,sqlite3.Error,ValueError):
+                trials["team_forward"]={"status":"unavailable"}
             trials.update(episode_study=study,hypotheses=[dict(name=n,state=s,reason=r) for n,s,r in hypotheses])
             report=dict(financial=financial,experiments=trials,quantum=quantum,backup=backup_status(),
                         resources=dict(cpu_seconds=time.process_time()-cpu,wall_seconds=time.monotonic()-wall,

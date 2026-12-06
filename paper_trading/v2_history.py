@@ -86,6 +86,24 @@ def compact(db, now, latest, limit=512):
             (SELECT 1 FROM advice_used WHERE advice_used.signal_cycle=committee_reports.signal_cycle)""",(latest-40,))
 
 
+def equity_series(db, max_points=500):
+    """Keep both ends of the account history in a bounded dashboard series."""
+    return db.execute("""
+        WITH readings AS (
+            SELECT last_at AS at,last_equity AS equity FROM history WHERE bucket>=0
+            UNION
+            SELECT at,equity FROM cycles
+        ), ranked AS (
+            SELECT at,equity,row_number() OVER (ORDER BY at,equity) AS n,
+                   count(*) OVER () AS total FROM readings
+        )
+        SELECT at,equity FROM ranked
+        WHERE n=1 OR n=total OR total<=?
+           OR (n-1)*(?-1)/(total-1)>(n-2)*(?-1)/(total-1)
+        ORDER BY at,equity
+        """, (max_points, max_points, max_points)).fetchall()
+
+
 def lifetime(db, state):
     query = """SELECT min(first_at), max(last_at), min(first_scanned), sum(cycles), sum(scanned_cycles),
              sum(candidates),sum(feasible),sum(buys),sum(sells) FROM history

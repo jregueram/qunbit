@@ -36,13 +36,24 @@ async def check_profiles(root, origin, password):
             context=await start()
             try:
                 page=await context.new_page()
+                await page.add_init_script("""window.QunbitBiometric={
+                    status:()=>"available",
+                    enable:()=>{window.enrollmentRequested=true;},
+                    forget:()=>{}
+                }""")
                 await page.goto(origin)
                 await page.locator("#email").fill("owner@example.test")
                 await page.locator("#password").fill(password)
                 await expect(page.locator("#remember-login")).not_to_be_checked()
                 if remember:
                     await page.locator("#remember-login").check()
+                await page.locator("#bio-enroll").check()
                 await page.locator("#auth-submit").click()
+                await expect(page.locator("#access-msg")).to_contain_text("diálogo de Android")
+                assert await page.evaluate("window.enrollmentRequested")
+                await expect(page.locator("#terminal")).to_be_hidden()
+                await page.evaluate("""status=>window.dispatchEvent(new CustomEvent("qunbit-biometric",
+                    {detail:{status}}))""","enabled" if remember else "cancelled")
                 await expect(page.locator("#terminal")).to_be_visible(timeout=20000)
                 await page.goto(origin+"/community.html")
                 if not remember:

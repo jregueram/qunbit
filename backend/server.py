@@ -1,4 +1,4 @@
-"""Servidor privado Qunbit. Una sola autoridad paper, independiente de las sesiones web."""
+﻿"""Servidor privado Qunbit. Una sola autoridad paper, independiente de las sesiones web."""
 
 import argparse
 from collections import deque
@@ -26,8 +26,27 @@ from backend import belenos_decisions
 from backend.community import Community, POST_BYTES
 from agents.registry import Registry
 
+AI_ENGINE_VERSION = "2026.12.6.12"
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 ASSETS = {".html", ".css", ".js", ".svg", ".png", ".woff2", ".ico"}
+
+
+def verified_android_release(directory):
+    """The local publisher writes this receipt after verifying the public signed download."""
+    path = Path(directory) / "verified-android-release.json"
+    try:
+        import re
+        with path.open("rb") as receipt:
+            entry = json.loads(receipt.read(1024))
+        if (isinstance(entry, dict) and type(entry.get("versionCode")) is int
+                and entry["versionCode"] > 0 and isinstance(entry.get("versionName"), str)
+                and re.fullmatch(r"[0-9A-Za-z.+_-]{1,60}", entry["versionName"])
+                and isinstance(entry.get("sha256"), str)
+                and re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])):
+            return {"versionName":entry["versionName"],"versionCode":entry["versionCode"]}
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 class Budget:
@@ -122,11 +141,11 @@ class Application:
         if req.method == "GET" and req.path == "/healthz":
             return self.json({"status": "ok"})
         if req.environ.get("HTTP_HOST") != self.host:
-            raise Denied(403, "Origen del servidor no válido")
+            raise Denied(403, "Origen del servidor no vÃ¡lido")
         path = req.path
         method = req.method
         if method not in ("GET", "POST"):
-            raise Denied(405, "Método no admitido")
+            raise Denied(405, "MÃ©todo no admitido")
         if method == "POST":
             if req.headers.get("Origin") != self.settings.origin:
                 raise Denied(403, "Origen no permitido")
@@ -134,7 +153,7 @@ class Application:
                 raise Denied(415, "Se requiere JSON")
             limit = POST_BYTES if path == "/api/community/post" else 8192
             if req.content_length is None or not 1 <= req.content_length <= limit:
-                raise Denied(413, "Tamaño no permitido")
+                raise Denied(413, "TamaÃ±o no permitido")
             body = req.get_json()
             if type(body) is not dict:
                 raise Denied(400, "Objeto JSON requerido")
@@ -144,7 +163,7 @@ class Application:
             self.budget.take("google", 20)
             preference = req.args.get("remember")
             if preference not in (None, "0", "1"):
-                raise Denied(400, "Preferencia de sesión no válida")
+                raise Denied(400, "Preferencia de sesiÃ³n no vÃ¡lida")
             browser, url = self.accounts.begin(None if preference is None else preference == "1")
             res = self.redirect(url)
             self.cookie(res, "oidc", browser, 300)
@@ -163,6 +182,9 @@ class Application:
             if method != "GET":
                 raise Denied(404, "Recurso desconocido")
             return self.static(path)
+        if path.startswith("/api/contributions/"):
+            from backend.volunteer_compute import dispatch
+            return dispatch(self, req, body)
         if path.startswith("/api/community/"):
             return self.community.dispatch(self, req, body)
         if path == "/api/config" and method == "GET":
@@ -170,7 +192,9 @@ class Application:
             return self.json(
                 {
                     "version": "1.1.0-beta.1",  # wire compatibility with deployed desktop clients
-                    "release_version": "1.1.0-beta.8",
+                    "release_version": "2.0.0-beta.23",
+                    "ai_engine_version": AI_ENGINE_VERSION,
+                    "verified_android_release": verified_android_release(self.engine.directory),
                     "allocation_profile": "autonomous_paper" if getattr(self.engine, "autonomous_paper", False) else "legacy_paper",
                     "registration_available": self.settings.email_signup and not owner,
                     "owner_exists": owner,
@@ -196,7 +220,7 @@ class Application:
                         res = self.json(
                             {
                                 "verification_required": True,
-                                "message": "Revisa tu correo y abre el enlace para elegir tu contraseña.",
+                                "message": "Revisa tu correo y abre el enlace para elegir tu contraseÃ±a.",
                             }
                         )
                         res.status_code = 202
@@ -214,10 +238,10 @@ class Application:
                         remember=remember,
                     )
                 else:
-                    raise Denied(400, "Campos de alta no válidos")
+                    raise Denied(400, "Campos de alta no vÃ¡lidos")
             else:
                 if set(body) not in ({"email", "password"}, {"username", "password"}):
-                    raise Denied(400, "Introduce correo y contraseña")
+                    raise Denied(400, "Introduce correo y contraseÃ±a")
                 _, token = self.accounts.login(
                     body.get("email", body.get("username")), body["password"], remember=remember
                 )
@@ -249,7 +273,45 @@ class Application:
             from backend import qwen_panel
             if method == "GET":
                 return self.json(qwen_panel.status(self.engine.directory,account["username"]))
-            if method == "POST" and body.get("action") in ("peer_task","peer_vote","peer_render"):
+            if method == "POST" and body.get("action") in ("role_skills", "installed_skills", "inspect_role_skill", "run_role_skill", "role_skill_receipt"):
+                from agents.role_skills import api
+                if body["action"] == "run_role_skill":
+                    self.budget.take("openclaw-role-info", 4)
+                return self.json(api(self.engine.directory, body, account["username"]))
+            if method == "POST" and body.get("action") == "device_version_report":
+                from backend.android_versions import receive
+                receipt = receive(self.engine.directory, account["username"], body, self.engine.clock())
+                return self.json({**receipt, "ai_engine_version": AI_ENGINE_VERSION})
+            if method == "POST" and body == {"action": "device_versions"}:
+                from backend.android_versions import reports
+                return self.json({"devices": reports(self.engine.directory, account["username"]),
+                                  "ai_engine_version": AI_ENGINE_VERSION})
+            if method == "POST" and body=={"action":"compute_share"}:
+                from backend.qwen_peer import compute_share
+                from backend.cooperative_compute import latest
+                report = compute_share(self.engine.directory, account["username"], self.engine.clock())
+                report["general"] = latest(self.engine.directory)
+                from backend.market_comparisons import report as comparison_report
+                report["market_comparisons"] = comparison_report(self.engine.directory,self.engine.clock())
+                return self.json(report)
+            if method == "POST" and body.get("action")=="peer_task_general":
+                from backend.qwen_peer import request as peer_request
+                from backend.cooperative_compute import claim_android
+                response = peer_request(self.engine.directory, account["username"],
+                                        dict(body, action="peer_task"), self.engine.clock())
+                if response.get("task") is None:
+                    response["general"] = claim_android(self.engine.directory, account["username"], body["device_id"])
+                return self.json(response)
+            if method == "POST" and body.get("action") == "general_task":
+                from backend.cooperative_compute import claim_android
+                if set(body) != {"action", "device_id"}:
+                    raise Denied(400, "Solicitud de cálculo incompleta.")
+                job = claim_android(self.engine.directory, account["username"], body["device_id"])
+                return self.json({"general": job})
+            if method == "POST" and body.get("action")=="general_result":
+                from backend.cooperative_compute import accept_android
+                return self.json(accept_android(self.engine.directory, account["username"], body))
+            if method == "POST" and body.get("action") in ("peer_task","peer_vote","peer_render","peer_observation"):
                 from backend.qwen_peer import request as peer_request
                 return self.json(peer_request(self.engine.directory,account["username"],body,self.engine.clock()))
             if method == "POST" and body.get("action")=="activity":
@@ -261,10 +323,10 @@ class Application:
             if method == "POST" and body=={"action":"publish_validated"}:
                 self.budget.take("qwen-release",2)
                 return self.json(qwen_panel.request_release())
-            if method == "POST" and body.get("action")=="device_turn" and set(body)=={"action","id","question","answer"}:
+            if method == "POST" and body.get("action")=="device_turn" and set(body) in ({"action","id","question","answer"},{"action","id","question","answer","model"}):
                 from backend.qwen_conversation import ingest
                 self.budget.take("qwen-chat",12)
-                ingest(self.engine.directory,account["username"],body["question"],body["id"],answer=body["answer"])
+                ingest(self.engine.directory,account["username"],body["question"],body["id"],answer=body["answer"],model=body.get("model"))
                 return self.json({"accepted":True,"id":body["id"]})
             if method == "POST" and set(body) in ({"question"},{"question","id"}):
                 self.budget.take("qwen-chat",12)
@@ -307,7 +369,7 @@ class Application:
                     view=args.get("view","assets")
                     if view not in ("assets","products"):raise ValueError
                 except (ValueError,UnicodeError):
-                    raise Denied(400,"Búsqueda de mercados no válida")
+                    raise Denied(400,"BÃºsqueda de mercados no vÃ¡lida")
                 return self.json(self.engine.universe.query(page=int(pg),text=term,category=category,status=status,view=view))
             if path == "/api/news":
                 return self.json(self.roles.news_panel())
@@ -347,7 +409,7 @@ class Application:
                 execute=path.endswith("/execute")
                 fields={"market_key","side","quantity"} | ({"request_id","quote_id"} if execute else set())
                 if set(body)!=fields:
-                    raise Denied(400,"Campos de orden manual no válidos")
+                    raise Denied(400,"Campos de orden manual no vÃ¡lidos")
                 self.budget.take("operaciones-manuales",60)
                 handler=self.engine.market_orders.execute if execute else self.engine.market_orders.preview
                 return self.json(handler(**body))
@@ -362,7 +424,7 @@ class Application:
                 elif body["action"] == "resume":
                     self.engine.resume()
                 else:
-                    raise Denied(400, "Acción no admitida")
+                    raise Denied(400, "AcciÃ³n no admitida")
                 return self.json(self.engine.state())
             if path == "/api/paper-fund" and set(body) == {
                 "asset",
@@ -384,7 +446,7 @@ class Application:
             res = self.json({"error": exc.reason})
             res.status_code = exc.status
         except BadRequest, ValueError, TypeError, RequestEntityTooLarge:
-            res = self.json({"error": "Datos no válidos"})
+            res = self.json({"error": "Datos no vÃ¡lidos"})
             res.status_code = 400
         except Exception as exc:
             print("Fallo de servicio:", type(exc).__name__, flush=True)
@@ -443,6 +505,8 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
         monitor=None
         observer=None
         continuous=None
+        public_compute=None
+        comparison_worker=None
         public_reader=None
         try:
             from backend.cross_assets import snapshot as cross_snapshot
@@ -453,6 +517,10 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
             engine.universe_strategy=UniverseStrategy(engine)
             engine.universe.cross=cross_snapshot
             engine.universe.start()
+            if autonomous_paper:
+                from backend.market_comparisons import Worker as ComparisonWorker
+                comparison_worker=ComparisonWorker(directory,engine.universe)
+                comparison_worker.start()
             roles.enable_public_sources()
             engine.start()
             engine.market_orders.start()
@@ -461,7 +529,7 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
             engine.weekly_forward = WeeklyForward(directory)
             engine.weekly_forward.start()
             exporter.start()
-            monitor=start_monitor(directory, engine)
+            monitor=None
             observer=quantum_observer.start(directory)
             from learning.public_disclosures import DiscoveryWorker
             public_reader = DiscoveryWorker(directory / "public-learning.sqlite3")
@@ -471,8 +539,13 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
                 continuous=ContinuousLearning(directory)
                 engine.continuous_learning=continuous
                 continuous.start()
+                from backend.cooperative_compute import Worker
+                public_compute=Worker(directory)
+                public_compute.start()
             yield server, app
         finally:
+            if comparison_worker is not None:comparison_worker.close()
+            if public_compute is not None:public_compute.close()
             if continuous is not None:continuous.close()
             if public_reader is not None:
                 public_reader.close()
@@ -509,14 +582,15 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--legacy-paper", action="store_false", dest="autonomous_paper", help="Usar el perfil paper anterior.")
-    profile.add_argument("--autonomous-paper", action="store_true", help="Asignar capital con el motor híbrido en esta cartera paper.")
+    profile.add_argument("--autonomous-paper", action="store_true", help="Asignar capital con el motor hÃ­brido en esta cartera paper.")
     parser.set_defaults(autonomous_paper=True)
     args = parser.parse_args()
 
     with runtime(args.data, args.port, autonomous_paper=args.autonomous_paper) as (server, app):
-        print(f"Qunbit V1.1 beta | automático paper | {app.settings.origin}", flush=True)
+        print(f"Qunbit V1.1 beta | automÃ¡tico paper | {app.settings.origin}", flush=True)
         serve(server)
 
 
 if __name__ == "__main__":
     main()
+

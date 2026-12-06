@@ -11,6 +11,9 @@ try {
     }
     $projectPath = (Get-Location).Path
     $windowedPython = (Resolve-Path -LiteralPath '.venv/Scripts/pythonw.exe').Path
+    $installRegistration = Join-Path $env:LOCALAPPDATA "Qunbit/desktop-install-root.txt"
+    [void][IO.Directory]::CreateDirectory((Split-Path $installRegistration))
+    [IO.File]::WriteAllText($installRegistration, $projectPath, [Text.UTF8Encoding]::new($false))
     $brandIcon = Join-Path $projectPath '.tools/qunbit-desktop/qunbit.ico'
     & .\.venv\Scripts\python.exe -c "from pathlib import Path; from PIL import Image; import sys; path=Path(sys.argv[1]); path.parent.mkdir(parents=True, exist_ok=True); Image.open('dashboard/qunbit-icon.png').save(path, format='ICO')" $brandIcon
     if($LASTEXITCODE){exit $LASTEXITCODE}

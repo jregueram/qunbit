@@ -18,7 +18,7 @@ import java.io.File;
 import java.util.concurrent.TimeUnit;
 
 final class AppUpdates {
-    private static final long INTERVAL = TimeUnit.MINUTES.toMillis(30);
+    private static final long INTERVAL = TimeUnit.MINUTES.toMillis(5);
     private static final int SETTINGS_REQUEST = 638;
     private final Activity host;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -59,6 +59,7 @@ final class AppUpdates {
 
     void resume() {
         active = true;
+        AndroidReceipt.kick(host);
         main.removeCallbacks(periodic);
         main.post(periodic);
     }
@@ -84,7 +85,14 @@ final class AppUpdates {
         if (check != null || transfer != null || awaitingPermission != null) return;
         check = new Thread(() -> {
             UpdateRelease release = null;
-            try { release = UpdateRelease.latest(host, null); }
+            try {
+                AndroidReceipt.kick(host);
+                release = UpdateRelease.latest(host, null);
+                if (release != null) {
+                    UpdateJob.notifyRelease(host, release);
+                    if (SelfUpdate.prepare(host, release)) release = null;
+                }
+            }
             catch (Exception ignored) { /* Network outages must not interrupt trading views. */ }
             final UpdateRelease found = release;
             main.post(() -> {
@@ -141,6 +149,7 @@ final class AppUpdates {
                 host.startActivityForResult(settings, SETTINGS_REQUEST);
                 return;
             }
+            SelfUpdate.beforeManualInstall(host);
             Uri uri = new Uri.Builder().scheme("content").authority(UpdateFile.AUTHORITY)
                     .appendPath(apk.getName()).build();
             Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE).setData(uri)

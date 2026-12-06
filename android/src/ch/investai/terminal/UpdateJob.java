@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 public final class UpdateJob extends JobService {
     static final String OPEN = "ch.investai.terminal.UPDATE";
     static final String PREFS = "android-updates";
-    private static final String CHANNEL = "qunbit-releases";
+    static final String CHANNEL = "qunbit-releases";
     private static final int ID = 7310;
     private Thread worker;
 
@@ -29,27 +29,29 @@ public final class UpdateJob extends JobService {
         notices.createNotificationChannel(new NotificationChannel(CHANNEL, "Actualizaciones de Qunbit",
                 NotificationManager.IMPORTANCE_DEFAULT));
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler.getPendingJob(ID) == null) {
+        JobInfo previous = scheduler.getPendingJob(ID);
+        long interval = TimeUnit.MINUTES.toMillis(15);
+        if (previous == null || previous.getIntervalMillis() != interval) {
             scheduler.schedule(new JobInfo.Builder(ID, new ComponentName(context, UpdateJob.class))
-                    .setPeriodic(TimeUnit.HOURS.toMillis(6)).setPersisted(true)
+                    .setPeriodic(interval).setPersisted(true)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
         }
     }
 
-    private void notifyRelease(UpdateRelease release) {
-        NotificationManager notices = getSystemService(NotificationManager.class);
+    static void notifyRelease(Context context, UpdateRelease release) {
+        NotificationManager notices = context.getSystemService(NotificationManager.class);
         if (!notices.areNotificationsEnabled() || notices.getNotificationChannel(CHANNEL).getImportance() ==
-                NotificationManager.IMPORTANCE_NONE || getSharedPreferences(PREFS, MODE_PRIVATE)
+                NotificationManager.IMPORTANCE_NONE || context.getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getInt("notified", 0) >= release.code) return;
-        Intent show = new Intent(this, TerminalActivity.class).setAction(OPEN)
+        Intent show = new Intent(context, TerminalActivity.class).setAction(OPEN)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent tap = PendingIntent.getActivity(this, ID, show, PendingIntent.FLAG_IMMUTABLE);
-        notices.notify(ID, new Notification.Builder(this, CHANNEL)
+        PendingIntent tap = PendingIntent.getActivity(context, ID, show, PendingIntent.FLAG_IMMUTABLE);
+        notices.notify(ID, new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true)
                 .setContentTitle("Actualización de Qunbit")
                 .setContentText("La versión " + release.name + " está lista para descargar.")
                 .setContentIntent(tap).build());
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("notified", release.code).apply();
+        context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("notified", release.code).apply();
     }
 
     @Override public boolean onStartJob(JobParameters params) {
@@ -57,18 +59,19 @@ public final class UpdateJob extends JobService {
             UpdateRelease received = null;
             try {
                 Network network = Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null;
+                AndroidReceipt.kick(this);
                 received = UpdateRelease.latest(this, network);
+                if (received != null) {
+                    notifyRelease(this, received);
+                    SelfUpdate.prepare(this, received);
+                }
             } catch (Exception ignored) { /* Retry on the next scheduled check. */ }
-            final UpdateRelease result = received;
+
             final Thread finished = Thread.currentThread();
             new Handler(Looper.getMainLooper()).post(() -> {
                 if (worker != finished) return;
                 worker = null;
-                try {
-                    if (result != null) notifyRelease(result);
-                } finally {
-                    jobFinished(params, false);
-                }
+                jobFinished(params, false);
             });
         }, "qunbit-update-job");
         worker.start();

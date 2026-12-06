@@ -301,6 +301,9 @@ NEWS_DESKS = {
     "snb.ch": ("Banco Nacional Suizo", "institucional"),
     "bbc.co.uk": ("BBC", "editorial"),
     "bbc.com": ("BBC", "editorial"),
+    "theguardian.com": ("The Guardian", "editorial"),
+    "lemonde.fr": ("Le Monde", "editorial"),
+    "coindesk.com": ("CoinDesk", "editorial"),
 }
 STOP = set(
     "about after amid announces business central decision economic economy first from latest market monetary news policy reports rising their those with banco central comunicado datos decisión economía entre para por sobre tras una unas unos cuál esto esta los las del que interest rates rate hike cut recorte subida tipo tipos".split()

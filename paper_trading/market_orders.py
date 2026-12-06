@@ -16,6 +16,7 @@ from backend.identity import Denied
 from engines.quantum import paper_limits
 from paper_trading.entry_fees import describe, entry_reserve
 from paper_trading.v2_market import Book, FixedEndpoint, PAIRS, SCALE, stamp
+from paper_trading import campaign_limits
 from paper_trading import v2_liquidity, portfolio_risk, weekly_budget
 from paper_trading import valuation_marks
 from paper_trading.valuation_kraken import KrakenSnapshots
@@ -303,6 +304,10 @@ class ObservedSessionLoss(Denied):
         self.session = session
 
 
+class QuoteChanged(Denied):
+    """A fresh market sample can reconsider this paper order until its original deadline."""
+
+
 class MarketOrders:
     @contextmanager
     def _order_transaction(self):
@@ -368,8 +373,16 @@ class MarketOrders:
                 native = base.result()
                 fx = cross.result() if cross else None
             now = self.engine.clock()
-            if not native.current(now) or (fx is not None and not fx.current(now)):
-                raise valuation_marks.StaleValuationInput(row,native,fx)
+            books = (native,) if fx is None else (native, fx)
+            latest_touch = max(max(book.bid_at, book.ask_at) for book in books)
+            delay = latest_touch - now
+            # Some venues stamp the touch fractionally ahead of the HP. Wait only
+            # if every leg could still pass the original freshness check then.
+            if 0 < delay <= 1.0 and all(book.current(latest_touch) for book in books):
+                self.stop_event.wait(delay)
+                now = self.engine.clock()
+            if not all(book.current(now) for book in books):
+                raise valuation_marks.StaleValuationInput(row, native, fx)
             # Missing market metadata affects execution, never the observed valuation.
             fx_rules = None
             if fx:
@@ -486,6 +499,11 @@ class MarketOrders:
         )
         sign = 1 if side == "buy" else -1
         future = eq + sign * (value(units, book.mid) - gross) - fee
+        limits=None
+        if side=="buy":
+            limits=campaign_limits.allowance(campaign_limits.snapshot(db,positions,marks,eq),row["base"],row["venue"],gross+fee)
+            if limits and gross+fee>limits["permitted_cents"]:
+                raise Denied(409,"La compra con comisiones supera el saldo o los límites de la campaña por activo y plataforma.")
         prior_session = portfolio_risk.current(db, now, eq, account)
         session = prior_session.observe(eq, now)
         if not autonomous and side == "buy" and session.stopped_at is not None and prior_session.stopped_at is None:
@@ -570,6 +588,7 @@ class MarketOrders:
             session,
             regime,
             aggregate_cents,
+            limits,
             conversion,
         )
 
@@ -578,7 +597,7 @@ class MarketOrders:
         row, book = self.quote_book(market_key)
         now = self.engine.clock()
         with self._order_transaction() as db:
-            price, gross, fee, *_, conversion = self._terms(db, row, book, side, units, now, automatic=automatic)
+            price, gross, fee, *_, limits, conversion = self._terms(db, row, book, side, units, now, automatic=automatic)
             qid = secrets.token_hex(24)
             expiry = min(now + 25, book.ask_at + 60, book.bid_at + 60)
             db.execute("DELETE FROM market_quotes WHERE expires<?", (now - 60,))
@@ -593,6 +612,7 @@ class MarketOrders:
             price_chf=float(price),
             gross_chf=gross / 100,
             fee_chf=fee / 100,
+            **({"campaign_limits":limits} if limits else {}),
             net_chf=(gross + (fee if side == "buy" else -fee)) / 100,
             quote_id=qid,
             expires_at=stamp(expiry),
@@ -655,18 +675,18 @@ class MarketOrders:
                 or (ticket["market_key"], ticket["side"], ticket["units"])
                 != (market_key, side, units)
             ):
-                raise Denied(
+                raise QuoteChanged(
                     409, "Esta propuesta ya no está disponible. Actualiza el precio."
                 )
             budget_vote = committee_receipt if committee_receipt is not None else (quantum_receipt or {}).get("committee")
-            price, gross, fee, asset, updates, core_depth, equity, exposure, risk_session, weekly, aggregate, conversion = (
+            price, gross, fee, asset, updates, core_depth, equity, exposure, risk_session, weekly, aggregate, limits, conversion = (
                 self._terms(db, row, book, side, units, now, automatic=committee_receipt is not None or quantum_receipt is not None,
                             committee=budget_vote)
             )
             if (side == "buy" and price > D(ticket["price"])) or (
                 side == "sell" and price < D(ticket["price"])
             ):
-                raise Denied(409, "El precio ha empeorado. Solicita otra propuesta.")
+                raise QuoteChanged(409, "El precio ha empeorado. Solicita otra propuesta.")
             committee = committee_receipt
             if committee is None and isinstance(quantum_receipt, dict):
                 committee = quantum_receipt.get("committee")
@@ -792,6 +812,30 @@ class MarketOrders:
                     or (side == "buy" and exposure > bound + 1)
                     or (side == "sell" and exposure < bound - 1)):
                     raise Denied(409,"La orden supera el objetivo de la QPU o el dictamen ha caducado.")
+            if committee is not None and getattr(self.engine,"autonomous_paper",False):
+                from backend.qwen_peer import pretrade_enabled
+                from paper_trading.qwen_execution import grant_coverage, journal_matches
+                if pretrade_enabled(self.engine.directory):
+                    grant = committee.get("qwen_final") or {}
+                    try:
+                        verified = journal_matches(self.engine.directory, request_id, grant, report_read_errors=True)
+                    except (sqlite3.Error, OSError) as exc:
+                        raise Denied(503, "El HP no pudo leer el diario de autorizaciones al comprobar la orden.") from exc
+                    if not verified:
+                        raise Denied(409, "El diario no acredita esta autorización como la vigente para la orden.")
+                    commit_at = self.engine.clock()
+                    if not book.current(commit_at):
+                        raise QuoteChanged(409, "Venció la vigencia del libro de precios antes de registrar la operación.")
+                    if commit_at >= ticket["expires"]:
+                        raise QuoteChanged(409, "Venció la cotización de esta orden antes de registrarla.")
+                    state, reason = grant_coverage(grant, market_key, side, str(D(units)/SCALE), gross, fee, commit_at)
+                    if state in ("quote_changed", "expired"):
+                        raise QuoteChanged(409, reason)
+                    if state != "valid":
+                        raise Denied(409, reason)
+                    now = self.engine.clock()
+                    if not book.current(now) or now >= min(ticket["expires"], grant["pretrade_consensus"]["expires"]):
+                        raise QuoteChanged(409, "La cotización o la autorización vencieron durante la comprobación final.")
             sign = 1 if side == "buy" else -1
             risk_session.observe(equity, now).save(db)
             db.execute(
@@ -817,11 +861,14 @@ class MarketOrders:
             weekly_budget.record_fill(db, asset=asset, route=market_key if origin=="automatic" else None,
                                       side=side, prior_units=held_after-sign*units, units=units,
                                       gross=gross, fee=fee, now=now, market=row)
+            if limits and committee is not None:
+                committee=dict(committee,campaign_limits=limits)
             receipt = dict(
                 id="M-" + request_id,
                 order_id="M-" + request_id,
                 market_key=market_key,
                 asset=row["base"],
+                **({"campaign_limits":limits} if limits else {}),
                 quote_currency=row.get("quote"),
                 **({"cost_schedule":describe(entry_reserve(row))} if all(row.get(k) for k in ("venue","base","quote")) else {}),
                 side=side,

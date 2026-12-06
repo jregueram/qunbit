@@ -1,0 +1,337 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {
+    };
+    objectVersion = 60;
+    objects = {
+        F3666C41341120B93AFA5CB3 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = Application.swift;
+            sourceTree = "<group>";
+        };
+        295F9C34698B548401104FDD = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = Contribution.swift;
+            sourceTree = "<group>";
+        };
+        463DBC13D7AEC69F7E4FF73E = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = Portal.swift;
+            sourceTree = "<group>";
+        };
+        C96C23808EFB77F3B9559826 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = DeviceVault.swift;
+            sourceTree = "<group>";
+        };
+        422F0271A644589BEA4FDA06 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.c.c;
+            path = ReturnSummary.c;
+            sourceTree = "<group>";
+        };
+        3AAD4BA2E33C71B8418F59B0 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.c.h;
+            path = ReturnSummary.h;
+            sourceTree = "<group>";
+        };
+        9AC3B5AD93CBC0305C62F78F = {
+            isa = PBXFileReference;
+            lastKnownFileType = text.plist.xml;
+            path = Info.plist;
+            sourceTree = "<group>";
+        };
+        795A02A63DC9C1E86758E98F = {
+            isa = PBXFileReference;
+            lastKnownFileType = folder.assetcatalog;
+            path = Assets.xcassets;
+            sourceTree = "<group>";
+        };
+        512C70B84E8DE38A34FE8580 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = PortalTests.swift;
+            sourceTree = "<group>";
+        };
+        A5660BF89DD2D657048780AB = {
+            isa = PBXGroup;
+            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, );
+            path = Qunbit;
+            sourceTree = "<group>";
+        };
+        3A1926085471FC5F24CD7859 = {
+            isa = PBXGroup;
+            children = ( 512C70B84E8DE38A34FE8580, );
+            path = Tests;
+            sourceTree = "<group>";
+        };
+        31E2FDADF60DC57C20EDE999 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            includeInIndex = 0;
+            path = Qunbit.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        4952DB54B5EE2AD238E71E19 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.cfbundle;
+            includeInIndex = 0;
+            path = QunbitTests.xctest;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        4EDC8BFAFC6BD936B849F38C = {
+            isa = PBXGroup;
+            children = ( 31E2FDADF60DC57C20EDE999, 4952DB54B5EE2AD238E71E19, );
+            sourceTree = "<group>";
+            name = Products;
+        };
+        1E7EC68E24D28B488C4B3DFC = {
+            isa = PBXGroup;
+            children = ( A5660BF89DD2D657048780AB, 3A1926085471FC5F24CD7859, 4EDC8BFAFC6BD936B849F38C, );
+            sourceTree = "<group>";
+        };
+        107070B3B9AC3E7E0C589DC4 = {
+            isa = PBXBuildFile;
+            fileRef = F3666C41341120B93AFA5CB3;
+        };
+        12E6C15FA6878FE893742A01 = {
+            isa = PBXBuildFile;
+            fileRef = 295F9C34698B548401104FDD;
+        };
+        CEDEC16933F1417C6729923F = {
+            isa = PBXBuildFile;
+            fileRef = 463DBC13D7AEC69F7E4FF73E;
+        };
+        322BBE142B21411BA96D3AEE = {
+            isa = PBXBuildFile;
+            fileRef = C96C23808EFB77F3B9559826;
+        };
+        C1728B1DCEBA8C6BD32281A4 = {
+            isa = PBXBuildFile;
+            fileRef = 422F0271A644589BEA4FDA06;
+        };
+        03915F84ABEA804E325BA00E = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ( 107070B3B9AC3E7E0C589DC4, 12E6C15FA6878FE893742A01, CEDEC16933F1417C6729923F, 322BBE142B21411BA96D3AEE, C1728B1DCEBA8C6BD32281A4, );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        79B6C3B2BEB75282F0F4E14C = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        FC1C36FF903EE32A1FCE19AF = {
+            isa = PBXBuildFile;
+            fileRef = 795A02A63DC9C1E86758E98F;
+        };
+        F06B5424241D751C1483773C = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ( FC1C36FF903EE32A1FCE19AF, );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        1F79DC69BE123B445A596123 = {
+            isa = PBXBuildFile;
+            fileRef = 512C70B84E8DE38A34FE8580;
+        };
+        69A9229CAB700A7D6D947AD4 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ( 1F79DC69BE123B445A596123, );
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        AB2631545B4C977477085335 = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        6D7F2AB22D08D5665DB11D24 = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        0EA9EA0A0633EB7A283CC58E = {
+            isa = PBXContainerItemProxy;
+            containerPortal = 985959785319747668373CC6;
+            proxyType = 1;
+            remoteGlobalIDString = F4644D708E464213796C31C6;
+            remoteInfo = Qunbit;
+        };
+        9CF22DF45931627C438E2120 = {
+            isa = PBXTargetDependency;
+            target = F4644D708E464213796C31C6;
+            targetProxy = 0EA9EA0A0633EB7A283CC58E;
+        };
+        F4644D708E464213796C31C6 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 0F11A51F5080B0D27DA89E43;
+            buildPhases = ( 03915F84ABEA804E325BA00E, 79B6C3B2BEB75282F0F4E14C, F06B5424241D751C1483773C, );
+            buildRules = ();
+            dependencies = ();
+            name = Qunbit;
+            productName = Qunbit;
+            productReference = 31E2FDADF60DC57C20EDE999;
+            productType = "com.apple.product-type.application";
+        };
+        D6F67B7644EB82A41C69C20C = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 8383F9F70AA5B245B4BFBE8D;
+            buildPhases = ( 69A9229CAB700A7D6D947AD4, AB2631545B4C977477085335, 6D7F2AB22D08D5665DB11D24, );
+            buildRules = ();
+            dependencies = ( 9CF22DF45931627C438E2120, );
+            name = QunbitTests;
+            productName = QunbitTests;
+            productReference = 4952DB54B5EE2AD238E71E19;
+            productType = "com.apple.product-type.bundle.unit-test";
+        };
+        433548979C024CC63B5F3B8D = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                SDKROOT = iphoneos;
+                SWIFT_VERSION = 5.0;
+                CLANG_ENABLE_MODULES = YES;
+                CLANG_ENABLE_OBJC_ARC = YES;
+                GCC_C_LANGUAGE_STANDARD = gnu17;
+                ENABLE_TESTABILITY = YES;
+                SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+            };
+            name = Debug;
+        };
+        B800A40FDE6F0A0218D9BCD2 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                SDKROOT = iphoneos;
+                SWIFT_VERSION = 5.0;
+                CLANG_ENABLE_MODULES = YES;
+                CLANG_ENABLE_OBJC_ARC = YES;
+                GCC_C_LANGUAGE_STANDARD = gnu17;
+                ENABLE_TESTABILITY = NO;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+            };
+            name = Release;
+        };
+        3C05BEEE7303EE3FA7B250FA = {
+            isa = XCConfigurationList;
+            buildConfigurations = ( 433548979C024CC63B5F3B8D, B800A40FDE6F0A0218D9BCD2, );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        B97DCE97CAA9AF24C5AE2D32 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = "1,2";
+                PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
+                GENERATE_INFOPLIST_FILE = NO;
+                INFOPLIST_FILE = "Qunbit/Info.plist";
+                CURRENT_PROJECT_VERSION = 1;
+                MARKETING_VERSION = 0.1;
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";
+                LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", );
+            };
+            name = Debug;
+        };
+        D9ED29AAE3002331BC39919B = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = "1,2";
+                PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
+                GENERATE_INFOPLIST_FILE = NO;
+                INFOPLIST_FILE = "Qunbit/Info.plist";
+                CURRENT_PROJECT_VERSION = 1;
+                MARKETING_VERSION = 0.1;
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";
+                LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", );
+            };
+            name = Release;
+        };
+        0F11A51F5080B0D27DA89E43 = {
+            isa = XCConfigurationList;
+            buildConfigurations = ( B97DCE97CAA9AF24C5AE2D32, D9ED29AAE3002331BC39919B, );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        0802096916AD9EF160C4D82C = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = "1,2";
+                PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal.tests;
+                GENERATE_INFOPLIST_FILE = YES;
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Qunbit.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Qunbit";
+                LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+            };
+            name = Debug;
+        };
+        6E1821F88E3CCDD1FDDB78C8 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = "1,2";
+                PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal.tests;
+                GENERATE_INFOPLIST_FILE = YES;
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Qunbit.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Qunbit";
+                LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks", );
+            };
+            name = Release;
+        };
+        8383F9F70AA5B245B4BFBE8D = {
+            isa = XCConfigurationList;
+            buildConfigurations = ( 0802096916AD9EF160C4D82C, 6E1821F88E3CCDD1FDDB78C8, );
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        985959785319747668373CC6 = {
+            isa = PBXProject;
+            attributes = {
+                LastSwiftUpdateCheck = 1600;
+                LastUpgradeCheck = 1600;
+                TargetAttributes = {
+                    F4644D708E464213796C31C6 = {
+                        CreatedOnToolsVersion = 16.0;
+                    };
+                    D6F67B7644EB82A41C69C20C = {
+                        CreatedOnToolsVersion = 16.0;
+                        TestTargetID = F4644D708E464213796C31C6;
+                    };
+                };
+            };
+            buildConfigurationList = 3C05BEEE7303EE3FA7B250FA;
+            compatibilityVersion = "Xcode 15.0";
+            developmentRegion = es;
+            hasScannedForEncodings = 0;
+            knownRegions = ( es, en, Base, );
+            mainGroup = 1E7EC68E24D28B488C4B3DFC;
+            productRefGroup = 4EDC8BFAFC6BD936B849F38C;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = ( F4644D708E464213796C31C6, D6F67B7644EB82A41C69C20C, );
+        };
+    };
+    rootObject = 985959785319747668373CC6;
+}

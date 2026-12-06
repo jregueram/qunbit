@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.biometricprobe">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <application android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name="ch.investai.terminal.BiometricProbe" android:exported="false"/>
+    </application>
+    <instrumentation android:name="ch.investai.terminal.ProbeRunner" android:targetPackage="ch.investai.biometricprobe"/>
+</manifest>

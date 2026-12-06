@@ -170,11 +170,8 @@ def publish(source=ROOT, revision=None):
             target = ROOT / "dist" / f"Qunbit-{latest['versionName']}.apk"
             target.parent.mkdir(exist_ok=True)
             deploy(latest)
-            for output in (target, target.parent / APK):
-                with TemporaryDirectory(dir=target.parent) as stage_dir:
-                    pending = Path(stage_dir) / "public.apk"
-                    shutil.copyfile(work / DIRECTORY / filename(latest), pending)
-                    pending.replace(output)
+            from scripts.tablet_delivery import after_publish
+            after_publish(ROOT, latest, work / DIRECTORY / filename(latest))
             print(f"Publicado y verificado: {target.name} ({latest['versionCode']})\n{ORIGIN}/android/qunbit.apk", flush=True)
         finally:
             git(RELAY, "worktree", "remove", "--force", str(work))

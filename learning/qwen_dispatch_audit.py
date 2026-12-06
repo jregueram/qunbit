@@ -49,11 +49,16 @@ def investment(samples, options, research_topics=()):
     return generate(prompt, options)
 
 
-def generate(prompt, options):
-    proc = subprocess.run([str(HOME / "runtime/llama-cli.exe"), "-m", str(HOME / "model.gguf"),
+def legacy_available():
+    return (HOME / "model.gguf").is_file() and (HOME / "runtime/llama-cli.exe").is_file()
+
+
+def generate(prompt, options, *, timeout=180):
+    from engines.inference.resource_manager import run_legacy_inference
+    proc = run_legacy_inference([str(HOME / "runtime/llama-cli.exe"), "-m", str(HOME / "model.gguf"),
         "-p", prompt, "-no-cnv", "--no-display-prompt", "--no-warmup", "--temp", "0", "-t", "2",
         "-c", "2048", "-n", "8", "--grammar", "root ::= " + " | ".join(json.dumps(x) for x in options)],
-        capture_output=True, timeout=180, check=True, encoding="utf-8", errors="replace")
+        capture_output=True, timeout=timeout, check=True, encoding="utf-8", errors="replace")
     answer = proc.stdout.strip()
     match = re.fullmatch(r"("+"|".join(map(re.escape,options))+r")(?:\s*\[end of text\])?", answer)
     if not match:

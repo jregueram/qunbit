@@ -91,7 +91,10 @@ class MarketStrategyTest(unittest.TestCase):
             with self.subTest(absent=absent):
                 self.market_flow(ASYNC_PAPER, absent=absent)
 
-    def market_flow(self, profile, *, physical_zero=False, early=False, photonic=False, absent=None):
+    def test_rejected_quote_is_audited_and_same_candidate_can_retry(self):
+        self.market_flow(ASYNC_PAPER, deny_once=True)
+
+    def market_flow(self, profile, *, physical_zero=False, early=False, photonic=False, absent=None, deny_once=False):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             feed = Frames()
@@ -266,7 +269,19 @@ class MarketStrategyTest(unittest.TestCase):
                     self.assertGreater(float(terms["quantity_without_qpu"]), 0)
                     self.assertEqual(terms["costs"]["execution_legs"], 2)
                     return
+                if deny_once:
+                    from backend.identity import Denied
+                    with patch.object(engine.market_orders, "execute", side_effect=Denied(409, "Cotización vencida")):
+                        worker.step()
+                    with closing(sqlite3.connect(worker.path)) as db:
+                        status,raw=db.execute("SELECT status,receipt FROM attempts").fetchone()
+                    self.assertEqual(status,"rejected")
+                    self.assertEqual(json.loads(raw)["execution_rejection"]["reason"],"Cotización vencida")
+                    self.assertEqual(engine.state()["fill_count"],0)
                 worker.step()
+                if deny_once:
+                    with closing(sqlite3.connect(worker.path)) as db:
+                        self.assertEqual(db.execute("SELECT status FROM attempts").fetchall(),[("executed",)])
                 self.assertEqual(
                     worker.snapshot["markets"][key]["status"],
                     "esperando_qpu" if profile == REQUIRED else "ejecutada",

@@ -80,6 +80,7 @@ class SpanishEdition:
                 else:
                     unavailable += 1
                     todo.extend(s for s in (title, desc) if s and s not in self.entries)
+                    rows.append({**article, "translation": "Texto original"})
             if (
                 todo
                 and time.monotonic() >= self.retry_after

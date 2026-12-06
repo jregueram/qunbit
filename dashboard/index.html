@@ -7,8 +7,8 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0D1B19" />
-    <title>Qunbit · Trading algorítmico</title>
+    <meta name="theme-color" content="#12251e" />
+    <title>Qunbit · Finanzas personales</title>
     <link rel="icon" href="/qunbit-icon.png" />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/views.js"></script>
@@ -26,7 +26,7 @@
           <img src="/qunbit-symbol.svg" alt="" />
         </div>
         <div class="cover-foot">
-          <b>Trading algorítmico</b><span>QUNBIT / V1.1 BETA</span>
+          <b>Finanzas personales e inversión</b><span>AI &amp; Quantum Financial Intelligence</span>
         </div>
       </div>
       <main class="auth-panel">
@@ -36,7 +36,8 @@
             ><a id="create-account" href="#alta-correo">Crear cuenta</a>
           </div>
           <h1 id="auth-title">Iniciar sesión</h1>
-          <p id="auth-desc">Accede a tu cartera y a la actividad del bot.</p>
+          <p id="auth-desc">Consulta tus cuentas, tu cartera paper y las respuestas del equipo IA.</p>
+          <button id="bio-unlock" class="secondary" type="button" hidden>Entrar con biometría</button>
           <form id="account-form">
             <div id="email-field">
               <label for="email">Correo electrónico</label
@@ -74,11 +75,13 @@
               maxlength="128"
             />
             <label class="remember-login"><input type="checkbox" id="remember-login" autocomplete="off" />Recordar mi sesión durante 30 días</label>
+            <label id="bio-enroll-field" class="remember-login" hidden><input type="checkbox" id="bio-enroll" autocomplete="off" />Usar biometría al volver a entrar en este dispositivo</label>
             <button class="submit" id="auth-submit" disabled type="submit">
               Entrar en Qunbit
             </button>
           </form>
           <div id="signup">
+            <a class="secondary" href="/mi-cuenta.html">Mi cuenta individual · Entrar o registrarme</a>
             <a class="secondary" href="/community.html">Comunidad de inversores ↗</a>
             <a
               id="google"
@@ -188,6 +191,7 @@
                 stroke-width="1.6"
               /></svg
             >Resultados acumulados</a>
+          <a href="/aportacion.html#panel">Aportaciones de dispositivos</a>
           <a href="/community.html"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2M15 5a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5"/></svg>Comunidad de inversores</a>
         </nav>
         <div class="rail-foot">
@@ -208,6 +212,7 @@
               <h1 id="title">Visión general</h1>
             </div>
             <div class="sync" id="sync"></div>
+              <p id="hp-release-notice" role="status" hidden></p>
           </div>
           <p class="feedback" id="message" role="status" aria-live="polite"></p>
           <div id="view"></div>

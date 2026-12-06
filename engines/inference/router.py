@@ -19,26 +19,28 @@ def infer_local(model_path, returns):
     if not MODEL_SLOT.acquire(blocking=False):
         raise ValueError("Motor ocupado")
     try:
-        if file == gguf_cli.MODEL and gguf_cli.EXE.is_file():
-            return gguf_cli.infer(file, returns)
-        from llama_cpp import Llama
+        from engines.inference.resource_manager import compute_slot
+        with compute_slot(timeout=0):
+            if file == gguf_cli.MODEL and gguf_cli.EXE.is_file():
+                return gguf_cli.infer(file, returns)
+            from llama_cpp import Llama
 
-        model = Llama(
-            model_path=str(file), n_ctx=384, n_threads=1, n_gpu_layers=0, verbose=False
-        )
-        try:
-            response = model.create_completion(
-                prompt="Return JSON with regime = up/down/flat for returns "
-                + str(returns),
-                max_tokens=24,
-                temperature=0,
+            model = Llama(
+                model_path=str(file), n_ctx=384, n_threads=1, n_gpu_layers=0, verbose=False
             )
-            regime = json.loads(response["choices"][0]["text"])["regime"]
-            if regime not in ("up", "down", "flat"):
-                raise ValueError("Salida inválida")
-            return regime
-        finally:
-            model.close()
+            try:
+                response = model.create_completion(
+                    prompt="Return JSON with regime = up/down/flat for returns "
+                    + str(returns),
+                    max_tokens=24,
+                    temperature=0,
+                )
+                regime = json.loads(response["choices"][0]["text"])["regime"]
+                if regime not in ("up", "down", "flat"):
+                    raise ValueError("Salida inválida")
+                return regime
+            finally:
+                model.close()
     finally:
         MODEL_SLOT.release()
 

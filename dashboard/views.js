@@ -329,7 +329,7 @@ const UI = (() => {
     };
     const sources = node("details", null, "news-sources");
     sources.append(node("summary", "Estado de las fuentes"));
-    for (const feed of [news, news.editorial, news.mundo].filter(Boolean)) {
+    for (const feed of [news, news.editorial, news.mundo, ...(news.market_feeds || [])].filter(Boolean)) {
       const line = node("div", null, "news-feed");
       line.append(node("strong", feed.source));
       line.append(
@@ -347,7 +347,7 @@ const UI = (() => {
     box.append(sources);
     const items = (news.items || []).filter((story) => story && story.title);
     if (items.length) {
-      const lead = items.find(storyPhoto) || items[0];
+      const lead = items[0];
       box.append(newsCard(lead, true));
       const grid = node("div", null, "stories-grid");
       for (const story of items) {
@@ -356,7 +356,7 @@ const UI = (() => {
       if (grid.childElementCount) box.append(grid);
     } else
       box.append(
-        empty(news.error || "No hay noticias económicas disponibles en español en esta lectura."),
+        empty(news.error || "No hay noticias económicas disponibles en esta lectura."),
       );
     return box;
   }
@@ -1045,6 +1045,7 @@ const UI = (() => {
     }
     balance.append(amount, outcome);
     intro.append(balance);
+    intro.append(node("p", "Desde la primera lectura registrada", "source"));
     intro.append(canvasPlot("equity", stats.equity, true));
     const metrics = node("div", null, "metrics");
     metrics.append(
@@ -2366,7 +2367,7 @@ const UI = (() => {
         null,
         "analyst-detail analyst-verdict-detail",
       );
-      opinion.append(node("h3", "Dictamen"), node("p", e.dictamen));
+      opinion.append(node("h3", "Dictamen del algoritmo"), node("p", e.dictamen));
       body.append(opinion);
     }
     for (const [title, text] of [
@@ -2597,13 +2598,184 @@ const UI = (() => {
     return panel;
   }
 
+  const advisoryLabels = {
+    pending: "Pendiente de análisis", running: "Analizando", retrying: "Reintentando",
+    completed: "Análisis terminado", suspended: "Suspendido", failed: "Análisis fallido",
+  };
+  const skillLabels = {
+    ready: "Comprobado", cached: "Última lectura guardada", refreshing: "Actualizando",
+    unavailable: "Sin lectura", integrated: "Integrada en el rol", eligible: "Disponible",
+    on_demand: "Comprobación bajo demanda", missing: "Faltan requisitos", disabled: "Deshabilitada", blocked: "Restringida",
+  };
+  function advisoryReceipt(advisory) {
+    const receipt = advisory?.receipt;
+    return receipt?.actual_model && receipt.state === "completed" &&
+      receipt.check_version === "specialist-evidence-v1" && receipt.grounding === "supported" ? receipt : null;
+  }
+  function measuredAt(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "";
+    const time = new Date(value * 1000);
+    return Number.isNaN(time.getTime()) ? "" : dt.format(time);
+  }
+  function nativeSkillControl(ctx, role, skill) {
+    const box = node("div", null, "agent-native-check");
+    const button = node("button", "Ejecutar comprobación");
+    button.type = "button";
+    button.disabled = true;
+    const status = node("small");
+    status.setAttribute("role", "status");
+    box.append(button, status);
+    const active = () => box.isConnected && box.closest(".agent-skills")?.open && box.closest(".agent-row")?.open;
+    async function read(start = false) {
+      if (!active()) return;
+      button.disabled = true;
+      try {
+        const data = await ctx.roleSkillCheck(role, skill, start);
+        if (!active()) return;
+        const receipt = data.receipt;
+        const states = {never: "Sin comprobaciones anteriores.", running: "En curso", completed: "Comprobación terminada",
+          failed: "Comprobación fallida", interrupted: "Comprobación interrumpida"};
+        const lines = [states[data.state] || "Sin estado confirmado"];
+        if (receipt) {
+          lines.push(measuredAt(receipt.finished || receipt.started), receipt.native_command);
+          const result = receipt.result;
+          if (typeof result?.valid === "boolean")
+            lines.push(result.valid ? "Configuración válida" : "La configuración requiere correcciones");
+          if (result?.counts)
+            lines.push("Críticos: " + result.counts.critical + " · Avisos: " + result.counts.warn + " · Informativos: " + result.counts.info);
+          if (result?.error) lines.push(result.error);
+          if (receipt.id) lines.push("Recibo " + receipt.id);
+        }
+        status.textContent = lines.filter(Boolean).join(" · ");
+        button.disabled = data.state === "running";
+        if (data.state === "running") setTimeout(() => { if (active()) void read(); }, 3000);
+      } catch (error) {
+        if (!active()) return;
+        status.textContent = error.message || "El HP no ha devuelto el recibo.";
+        button.disabled = false;
+      }
+    }
+    button.addEventListener("click", () => void read(true));
+    queueMicrotask(() => void read());
+    return box;
+  }
+  function agentSkills(ctx, role, opened) {
+    const key = role == null ? "all" : String(role);
+    const box = node("details", null, "agent-skills");
+    box.dataset.agentSkills = key;
+    box.append(node("summary", role == null ? "Inventario de skills de OpenClaw" : "Skills de OpenClaw para este rol"));
+    const status = node("p", "", "agent-skill-status");
+    status.setAttribute("role", "status");
+    const list = node("ul", null, "agent-skill-list");
+    const refresh = node("button", "Actualizar");
+    refresh.type = "button";
+    let busy = false;
+    async function read(force = false) {
+      if (busy || !box.open) return;
+      busy = true;
+      refresh.disabled = true;
+      status.textContent = "Consultando el registro del HP…";
+      try {
+        const data = await ctx.loadAgentSkills(role, force);
+        if (!box.isConnected) return;
+        const state = skillLabels[data.state] || "Estado desconocido";
+        const when = measuredAt(data.checked_at);
+        const skills = Array.isArray(data.skills) ? data.skills : [];
+        status.textContent = [state, when, skills.length + (skills.length === 1 ? " skill" : " skills")].filter(Boolean).join(" · ");
+        if (role == null && data.counts) {
+          const counts = data.counts;
+          status.textContent += " · " + counts.integrated + " integradas, " + counts.on_demand +
+            " bajo demanda, " + counts.inventory_only + " solo en inventario, " + counts.ineligible + " sin habilitar";
+        }
+        const rows = document.createDocumentFragment();
+        for (const skill of skills) {
+          const item = node("li");
+          item.append(node("strong", skill.name), node("span", skillLabels[skill.state] || "Estado desconocido"));
+          if (skill.reason) item.append(node("small", skill.reason));
+          if (Array.isArray(skill.missing) && skill.missing.length)
+            item.append(node("small", "Requisitos pendientes · " + skill.missing.join(", ")));
+          if (role == null && Array.isArray(skill.roles) && skill.roles.length)
+            item.append(node("small", "Roles asignados · " + skill.roles.join(", ")));
+          if (ctx.roleSkillCheck && role != null && Array.isArray(skill.native_roles) && skill.native_roles.includes(Number(role)))
+            item.append(nativeSkillControl(ctx, role, skill.name));
+          rows.append(item);
+        }
+        list.replaceChildren(rows);
+      } catch {
+        status.textContent = "El HP no ha devuelto las skills. Puedes volver a consultarlas.";
+        list.replaceChildren();
+      } finally {
+        busy = false;
+        refresh.disabled = false;
+      }
+    }
+    box.append(status, list, refresh);
+    refresh.addEventListener("click", () => void read(true));
+    box.addEventListener("toggle", () => { if (box.open) void read(); });
+    box.open = opened.has(key);
+    return box;
+  }
+  function advisoryPanel(agent) {
+    const advisory = agent.ai_advisory;
+    const box = node("section", null, "agent-advisory");
+    box.append(node("h3", "Análisis del modelo local"));
+    if (!advisory) {
+      box.append(node("p", "El servidor todavía no ha enviado el estado del modelo para este rol."));
+      return box;
+    }
+    const receipt = advisoryReceipt(advisory);
+    const facts = node("dl");
+    const append = (label, value) => {
+      if (value == null || value === "") return;
+      const field = node("div");
+      field.append(node("dt", label), node("dd", String(value)));
+      facts.append(field);
+    };
+    append("Estado actual", advisoryLabels[advisory.state] || "Estado desconocido");
+    if (advisory.state === "retrying" && advisory.error)
+      append("Última incidencia del motor", advisory.error === "IncorrectSelection"
+        ? "La respuesta no coincidía con los datos del ciclo. El HP volverá a consultarlo." : advisory.error);
+    append("Modelo asignado", advisory.assigned_model);
+    append("Especialista", advisory.specialist);
+    append("Cometido", advisory.mandate);
+    append("Motivo de la asignación", advisory.assignment_reason);
+    append("Último ciclo observado", advisory.latest_source_cycle);
+    if (receipt) {
+      append("Respondió", receipt.actual_model);
+      if (receipt.requested_model && receipt.requested_model !== receipt.actual_model)
+        append("Modelo solicitado en esa respuesta", receipt.requested_model);
+      append("Ciclo de la respuesta", receipt.cycle);
+      if (receipt.source_at) append("Captura del ciclo", timestamp(receipt.source_at));
+      if (receipt.data_at) append("Fecha de la fuente", typeof receipt.data_at === "number" ? measuredAt(receipt.data_at) : timestamp(receipt.data_at));
+      if (receipt.source_quality) append("Calidad de la fuente", receipt.source_quality);
+      if (receipt.source_status) append("Estado de esos datos", receipt.source_status);
+      append("Respuesta terminada", measuredAt(receipt.finished));
+      append("Comprobación", "Respuesta verificada con los datos del ciclo");
+      if (Array.isArray(receipt.skills_supplied) && receipt.skills_supplied.length)
+        append("Skills incluidas en esa consulta", receipt.skills_supplied.join(", "));
+    }
+    box.append(facts);
+    if (!receipt && (advisory.receipt || advisory.historical)) {
+      const prior = advisory.historical || advisory.receipt;
+      const history = [prior.actual_model || prior.model, measuredAt(prior.finished)].filter(Boolean).join(" · ");
+      box.append(node("p", "Hay una respuesta histórica sin validación para este ciclo." + (history ? " " + history : "")));
+    }
+    box.append(node("p", receipt ? (receipt.summary || "El recibo no incluye un resumen.") :
+      "Todavía no consta una respuesta verificada del modelo para este rol.", "agent-advisory-answer"));
+    if (receipt?.fingerprint) {
+      const reference = node("details", null, "agent-evidence");
+      reference.append(node("summary", "Referencia de la evidencia"), node("code", receipt.fingerprint));
+      box.append(reference);
+    }
+    return box;
+  }
   function agentsView(ctx) {
     const out = node("div", null, "agents-desk"),
       list = node("div", null, "analyst-list");
     const search = node("input");
     search.type = "search";
     search.className = "agent-search";
-    search.placeholder = "Buscar por nombre o estado";
+    search.placeholder = "Nombre, modelo o estado";
     search.value = ctx.filter || "";
     search.id = "agent-search";
     const label = node("label", "Buscar agente");
@@ -2614,8 +2786,9 @@ const UI = (() => {
     const totals = node("div", null, "analyst-totals");
     totals.append(
       metric("Agentes", format(ctx.agents.length)),
+      metric("Con respuesta de IA", format(ctx.agents.filter(a => advisoryReceipt(a.ai_advisory)).length)),
       metric(
-        "Con dictamen",
+        "Con dictamen del analista",
         format(
           ctx.agents.filter((a) => a.last_result && a.status === "funcional")
             .length,
@@ -2623,7 +2796,19 @@ const UI = (() => {
       ),
     );
     toolbar.append(field, totals);
+    const openedSkills = new Set(ctx.openedSkills || []);
     function redraw() {
+      if (list.childElementCount) {
+        for (const detail of list.querySelectorAll("[data-agent-skills]")) {
+          const key = detail.dataset.agentSkills;
+          if (detail.open) openedSkills.add(key);
+          else openedSkills.delete(key);
+        }
+        for (const detail of list.querySelectorAll(".agent-row")) {
+          if (detail.open) ctx.opened.add(detail.dataset.id);
+          else ctx.opened.delete(detail.dataset.id);
+        }
+      }
       list.replaceChildren();
       const normalized = (value) =>
         String(value)
@@ -2633,7 +2818,9 @@ const UI = (() => {
       const term = normalized(search.value.trim());
       ctx.onFilter(search.value);
       const found = ctx.agents.filter((a) =>
-        normalized([a.name, a.status, agentStatus(a)].join(" ")).includes(term),
+        normalized([a.id, a.name, a.status, agentStatus(a), a.ai_advisory?.assigned_model,
+          a.ai_advisory?.specialist, advisoryLabels[a.ai_advisory?.state],
+          advisoryReceipt(a.ai_advisory)?.actual_model].join(" ")).includes(term),
       );
       for (const a of found) {
         const detail = node("details", null, "agent-row");
@@ -2654,22 +2841,29 @@ const UI = (() => {
         summary.append(
           node(
             "span",
-            a.explanation?.resumen ||
+            "Dictamen del algoritmo · " + (a.explanation?.resumen ||
               (a.status === "funcional" ? a.last_result?.summary : null) ||
-              fallback,
+              fallback),
             "agent-verdict",
           ),
         );
         summary.append(
           node("small", format(a.runs) + " evaluaciones", "agent-runs"),
         );
-        detail.append(summary, agentReport(a, ctx.state));
+        const receipt = advisoryReceipt(a.ai_advisory);
+        if (a.ai_advisory) summary.append(node("span", receipt
+          ? "Última respuesta · " + receipt.actual_model
+          : "IA · " + (advisoryLabels[a.ai_advisory.state] || "Estado sin confirmar"), "agent-model"));
+        detail.append(summary, advisoryPanel(a), agentReport(a, ctx.state));
+        if (ctx.loadAgentSkills) detail.append(agentSkills(ctx, a.id, openedSkills));
         list.append(detail);
       }
       if (!found.length) list.append(empty("No hay agentes que coincidan."));
     }
     search.oninput = redraw;
-    out.append(ctx.committeePanel || opportunityCommittee(ctx), toolbar, list);
+    out.append(ctx.committeePanel || opportunityCommittee(ctx), toolbar);
+    if (ctx.loadAgentSkills) out.append(agentSkills(ctx, null, openedSkills));
+    out.append(list);
     if (ctx.loadCapabilities) out.append(ctx.capabilityPanel || capabilityList(ctx.loadCapabilities));
     redraw();
     return out;

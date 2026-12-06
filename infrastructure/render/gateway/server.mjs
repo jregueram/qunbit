@@ -17,6 +17,10 @@ const files = new Map(
     "style.css": "text/css",
     "community.html": "text/html; charset=utf-8",
     "community.js": "text/javascript",
+    "mi-cuenta.html": "text/html; charset=utf-8",
+    "mi-cuenta.js": "text/javascript",
+    "aportacion.html": "text/html; charset=utf-8",
+    "aportacion.js": "text/javascript",
     "community.css": "text/css",
     "instrument.woff2": "font/woff2",
     "plex.woff2": "font/woff2",
@@ -42,6 +46,7 @@ const reads = new Set([
   "quantum/orchestration",
   "markets",
   "community/me",
+  "community/finance",
   "community/feed",
   "community/ranking",
 ]);
@@ -62,10 +67,16 @@ const writes = new Set([
   "community/like",
   "community/post",
   "community/allocation",
+  "community/finance",
 ]);
+const contributionEnroll = "/api/contributions/enroll";
+const contributionWork = new Set(["/api/contributions/claim", "/api/contributions/complete", "/api/contributions/revoke"]);
+reads.add("contributions/report");
+writes.add("contributions/report");
+for (const path of [contributionEnroll, ...contributionWork]) writes.add(path.slice(5));
 const photo = /^\/api\/(news|community)\/photo\/[a-f0-9]{64}$/;
 const memberFeed = /^\/api\/community\/feed\?nickname=[a-z0-9][a-z0-9_]{2,31}$/;
-const financeMonth = /^\/api\/personal-finance\?month=[0-9]{4}-(?:0[1-9]|1[0-2])$/;
+const financeMonth = /^\/api\/(?:personal-finance|community\/finance)\?month=[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const marketPage = /^\/api\/markets\?page=[1-9][0-9]{0,3}&q=(?:[a-f0-9]{2}){0,96}&category=[a-z_]{1,32}&status=[a-z_]{1,32}(?:&view=(?:assets|products))?$/;
 const tokenFormat = /^[\w-]{43}$/;
 const opensSession = new Set(["/api/login", "/api/community/login", "/api/community/register"]);
@@ -280,12 +291,17 @@ export function gateway(origin, token, androidDirectory = releases) {
           );
         if (!allowed(req.method, path))
           return fail(res, 404, "Recurso desconocido");
-        const cookie = sessionCookie(path);
-        const credentials = session(req, cookie);
-        function publicConfig(owner, connected) {
+        const memberEnroll = path === contributionEnroll && Boolean(session(req, "__Host-qunbit-community"));
+        const cookie = memberEnroll ? "__Host-qunbit-community" : sessionCookie(path);
+        const credentials = contributionWork.has(path) ? "" : session(req, cookie);
+        function publicConfig(owner, connected, releaseVersion = null, engineVersion = null) {
+          const validRelease = typeof releaseVersion === "string" && releaseVersion.trim() === releaseVersion &&
+            /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)\.[0-9]{1,5})?$/.test(releaseVersion);
           return {
             version: "1.1.0-beta.1",
-            release_version: "1.1.0-beta.8",
+            release_version: connected && validRelease ? releaseVersion : null,
+            ai_engine_version: connected && typeof engineVersion === "string" &&
+              /^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,5}$/.test(engineVersion) && engineVersion.trim() === engineVersion ? engineVersion : null,
             origin,
             mode: "paper",
             registration_available: false,
@@ -299,10 +315,12 @@ export function gateway(origin, token, androidDirectory = releases) {
         }
         if (req.method === "POST" && req.headers.origin !== origin)
           return fail(res, 403, "Origen no permitido");
-        if (path !== "/api/config" && !opensSession.has(path) && !credentials)
+        if (path !== "/api/config" && !opensSession.has(path) && !contributionWork.has(path) && !credentials)
           return fail(res, 401, "Inicia sesión con tu correo y contraseña");
         let payload = null;
         if (req.method === "POST") {
+          if (contributionWork.has(path) && !admit("volunteer-work", 600))
+            return fail(res, 429, "Reintenta en un minuto.");
           if (opensSession.has(path) && !admit(path, path.endsWith("/register") ? 12 : 30))
             return fail(res, 429, "Demasiados intentos. Reintenta en un minuto.");
           if (path === postUpload && !admit(path, 45))
@@ -361,6 +379,7 @@ export function gateway(origin, token, androidDirectory = releases) {
               method: req.method,
               path,
               session: credentials,
+              ...(memberEnroll ? {member_enroll: true} : {}),
               payload,
             }),
             (error) => {
@@ -398,7 +417,7 @@ export function gateway(origin, token, androidDirectory = releases) {
             typeof local.owner_exists !== "boolean"
           )
             return fail(res, 502, "Configuración incompatible del motor");
-          return respond(res, 200, publicConfig(local.owner_exists, true));
+          return respond(res, 200, publicConfig(local.owner_exists, true, local.release_version, local.ai_engine_version));
         }
         const isPhoto = photo.test(path) && reply.status === 200;
         const headers = {};

@@ -22,6 +22,10 @@ DASHBOARD = {
     for name in (
         "index.html",
         "community.html",
+        "mi-cuenta.html",
+        "mi-cuenta.js",
+        "aportacion.html",
+        "aportacion.js",
         "community.js",
         "community.css",
         "qwen-peer.js",

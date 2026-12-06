@@ -82,5 +82,10 @@ def report(directory, now):
         optimizer = optimizer_status(directory)
     except (OSError, sqlite3.Error, TypeError, ValueError):
         optimizer = {"phase": "unavailable", "history": [], "report": None}
-    return dict(as_of=now, recovery=recovery, optimizer=optimizer, ledger_status=status,
+    from learning.team_forward import report as specialist_report
+    try:
+        specialist_trial = specialist_report(directory, now)["postseal"]
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        specialist_trial = None
+    return dict(as_of=now, specialist_trial=specialist_trial, recovery=recovery, optimizer=optimizer, ledger_status=status,
                 discovery_status=public_status, **ledger, **discovery)
