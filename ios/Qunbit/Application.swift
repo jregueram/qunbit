@@ -23,14 +23,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UINavigationController(rootViewController: Terminal())
+        window.rootViewController = Terminal()
         self.window = window
         window.makeKeyAndVisible()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
         guard let window else { return }
-        cover.backgroundColor = .systemBackground
+        cover.backgroundColor = Terminal.ink
         cover.frame = window.bounds
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         window.addSubview(cover)
@@ -43,28 +43,46 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    static let ink = UIColor(red: 18.0/255, green: 37.0/255, blue: 30.0/255, alpha: 1)
     private let web: WKWebView = {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "QunbitIOS/80"
+        config.applicationNameForUserAgent = "QunbitIOS/81"
         config.websiteDataStore = .default()
-        return WKWebView(frame: .zero, configuration: config)
+        // The helper sees the shared DOM in an isolated content world; ordinary
+        // portal scripts never gain access to the installation credential.
+        if let sourceURL = Bundle.main.url(forResource: "SharedPortal", withExtension: "js"),
+           let source = try? String(contentsOf: sourceURL, encoding: .utf8) {
+            let controller = config.userContentController
+            controller.addScriptMessageHandler(VolunteerPortalBridge(), contentWorld: .defaultClient, name: "qunbitCompute")
+            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true, in: .defaultClient))
+        }
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.isOpaque = false
+        web.backgroundColor = Terminal.ink
+        web.scrollView.backgroundColor = Terminal.ink
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.keyboardDismissMode = .interactive
+        return web
     }()
     private let failure = UIButton(type: .system)
-    private var observing: NSKeyValueObservation?
+    private var retryURL = Portal.entry
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     private var exports: [ObjectIdentifier: URL] = [:]
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Qunbit"
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = Terminal.ink
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
         web.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(web)
-        failure.setTitle("No se pudo abrir Qunbit. Reintentar", for: .normal)
+        failure.setTitle("Servidor inaccesible · Reconectar", for: .normal)
+        failure.setTitleColor(.white, for: .normal)
         failure.isHidden = true
-        failure.addTarget(self, action: #selector(reloadMember), for: .touchUpInside)
+        failure.addTarget(self, action: #selector(retryPortal), for: .touchUpInside)
         failure.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(failure)
         NSLayoutConstraint.activate([
@@ -72,38 +90,20 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
             web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             failure.centerXAnchor.constraint(equalTo: view.centerXAnchor), failure.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(red: 20.0/255, green: 45.0/255, blue: 34.0/255, alpha: 1)
-        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
-        navigationController?.navigationBar.standardAppearance = appearance
-        navigationController?.navigationBar.scrollEdgeAppearance = appearance
-        navigationController?.navigationBar.tintColor = .white
-        let locations = UIMenu(children: [
-            UIAction(title: "Mi cuenta", image: UIImage(systemName: "person")) { [weak self] _ in self?.reloadMember() },
-            UIAction(title: "Acceso del administrador", image: UIImage(systemName: "lock")) { [weak self] _ in
-                self?.web.load(URLRequest(url: URL(string: Portal.origin.absoluteString + "/#administrador")!))
-            }
-        ])
-        let pages = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: locations)
-        pages.accessibilityLabel = "Secciones de Qunbit"
-        navigationItem.rightBarButtonItems = [pages, UIBarButtonItem(title: "Cómputo", style: .plain, target: self, action: #selector(settings))]
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Atrás", style: .plain, target: self, action: #selector(back))
-        observing = web.observe(\.canGoBack, options: [.initial, .new]) { [weak self] web, _ in
-            self?.navigationItem.leftBarButtonItem?.isEnabled = web.canGoBack
-        }
-        reloadMember()
+        retryPortal()
     }
 
-    @objc private func back() { if web.canGoBack { web.goBack() } }
-    @objc private func reloadMember() {
+    @objc private func retryPortal() {
         failure.isHidden = true
         web.isHidden = false
-        web.load(URLRequest(url: Portal.member))
+        web.load(URLRequest(url: retryURL, cachePolicy: .reloadIgnoringLocalCacheData))
     }
-    @objc private func settings() {
-        guard presentedViewController == nil else { return }
-        present(UINavigationController(rootViewController: ContributionSettings()), animated: true)
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url, Portal.contains(url) {
+            retryURL = url
+            failure.isHidden = true
+            web.isHidden = false
+        }
     }
     private func reportFailure(_ error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
@@ -115,15 +115,8 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
-        // The member portal's main compute link opens the actual native worker.
-        // Leave the administrator's authenticated aggregate report on the portal.
-        if Portal.contains(url), url.path == "/aportacion.html", url.fragment != "panel",
-           navigationAction.sourceFrame.isMainFrame,
-           navigationAction.navigationType == .linkActivated {
-            decisionHandler(.cancel)
-            settings()
-            return
-        }
+        // All routes, including voluntary compute and the administrator's
+        // report, remain in the canonical Android portal.
         if navigationAction.shouldPerformDownload && Portal.exportable(url) && navigationAction.sourceFrame.isMainFrame {
             decisionHandler(.download)
         } else if Portal.contains(url) {

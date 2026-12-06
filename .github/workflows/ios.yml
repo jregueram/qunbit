@@ -20,6 +20,8 @@ jobs:
         run: |
           clang -std=c17 -Wall -Wextra -Werror -pedantic ios/Qunbit/ReturnSummary.c ios/Tests/return_summary_test.c -o "$RUNNER_TEMP/return-test"
           "$RUNNER_TEMP/return-test"
+      - name: Check shared portal bridge contract
+        run: node --test ios/Tests/shared_portal_test.cjs
       - name: Build, run tests and launch on an iPhone simulator
         shell: bash
         run: |
@@ -58,18 +60,18 @@ jobs:
           app="$RUNNER_TEMP/QunbitDevice/Build/Products/Release-iphoneos/Qunbit.app"
           test -f "$app/Qunbit"
           test "$(xcrun lipo -archs "$app/Qunbit")" = arm64
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 80
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 81
           mkdir -p "$RUNNER_TEMP/ios-output/Payload"
           ditto "$app" "$RUNNER_TEMP/ios-output/Payload/Qunbit.app"
-          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build80-unsigned.ipa Payload)
-          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build80-unsigned.ipa > SHA256SUMS.txt)
+          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build81-unsigned.ipa Payload)
+          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build81-unsigned.ipa > SHA256SUMS.txt)
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ios-output/SOURCE_COMMIT.txt"
       - name: Retain verified unsigned iOS package
         uses: actions/upload-artifact@v4
         with:
-          name: Qunbit-iOS-build80-unsigned
+          name: Qunbit-iOS-build81-unsigned
           path: |
-            ${{ runner.temp }}/ios-output/Qunbit-ios-build80-unsigned.ipa
+            ${{ runner.temp }}/ios-output/Qunbit-ios-build81-unsigned.ipa
             ${{ runner.temp }}/ios-output/SHA256SUMS.txt
             ${{ runner.temp }}/ios-output/SOURCE_COMMIT.txt
           if-no-files-found: error

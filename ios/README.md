@@ -49,3 +49,17 @@ enviar trabajo no permitido. No garantizar intervalos de segundo plano.
 La fase inicial comprueba cálculos numéricos nativos. Inferencia Qwen,
 biometría, actualizaciones y paridad completa de todos los puentes requieren
 validación adicional. No se declara paridad total por compilar el binario.
+
+## Build 81: misma interfaz que Android 80
+El contenedor iOS abre exactamente la raíz HTTPS que utiliza TerminalActivity de Android.
+No añade una cabecera UIKit: el portal sirve los mismos HTML, CSS, JavaScript,
+fuentes, navegación, formularios y gráficos para cada rol. Una sesión individual
+sigue siendo individual; no se concede acceso de propietario. Las pantallas deben
+compararse con la misma cuenta, ruta y tema. Los selectores y avisos propios del
+sistema operativo pueden diferir. El helper iOS en un mundo WebKit aislado
+conecta los controles existentes de aportación con el worker nativo, conserva
+el llavero y nunca devuelve la credencial al DOM. No activa inferencia Qwen que
+todavía no se ha integrado. La pantalla compartida indica esta limitación y
+mantiene el ajuste de tareas por hora, la revocación y una tarea manual limitada.
+La compilación ARM64 sin firma es Qunbit-ios-build81-unsigned.ipa. Requiere
+validación de Xcode y prueba física de ambos roles y del cómputo real.

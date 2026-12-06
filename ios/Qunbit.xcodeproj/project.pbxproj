@@ -59,9 +59,19 @@
             path = PortalTests.swift;
             sourceTree = "<group>";
         };
+        B81E8F8CAAA04069BFA00101 = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.javascript;
+            path = SharedPortal.js;
+            sourceTree = "<group>";
+        };
+        B81E8F8CAAA04069BFA00102 = {
+            isa = PBXBuildFile;
+            fileRef = B81E8F8CAAA04069BFA00101;
+        };
         A5660BF89DD2D657048780AB = {
             isa = PBXGroup;
-            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, );
+            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, B81E8F8CAAA04069BFA00101, );
             path = Qunbit;
             sourceTree = "<group>";
         };
@@ -135,7 +145,7 @@
         F06B5424241D751C1483773C = {
             isa = PBXResourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = ( FC1C36FF903EE32A1FCE19AF, );
+            files = ( FC1C36FF903EE32A1FCE19AF, B81E8F8CAAA04069BFA00102, );
             runOnlyForDeploymentPostprocessing = 0;
         };
         1F79DC69BE123B445A596123 = {
@@ -241,7 +251,7 @@
                 PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = "Qunbit/Info.plist";
-                CURRENT_PROJECT_VERSION = 80;
+                CURRENT_PROJECT_VERSION = 81;
                 MARKETING_VERSION = 2.0.0;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";
@@ -262,7 +272,7 @@
                 PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = "Qunbit/Info.plist";
-                CURRENT_PROJECT_VERSION = 80;
+                CURRENT_PROJECT_VERSION = 81;
                 MARKETING_VERSION = 2.0.0;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";

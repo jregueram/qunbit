@@ -3,7 +3,14 @@ import WebKit
 
 enum Portal {
     static let origin = URL(string: "https://qunbit-relay.onrender.com")!
+    // Android TerminalActivity starts at the same HTTPS root. The server,
+    // not the app shell, chooses the authenticated role and destination.
+    static let entry = URL(string: origin.absoluteString + "/")!
     static let member = origin.appendingPathComponent("mi-cuenta.html")
+    static func volunteerPage(_ url: URL) -> Bool {
+        contains(url) && url.path == "/aportacion.html" &&
+            (url.fragment == nil || url.fragment == "") && url.query == nil
+    }
     static let taskID = "ch.qunbit.terminal.contribution"
 
     static func contains(_ url: URL) -> Bool {

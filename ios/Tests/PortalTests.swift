@@ -2,7 +2,8 @@ import XCTest
 @testable import Qunbit
 
 final class PortalTests: XCTestCase {
-    func testMemberLandingPageAndOriginBoundary() throws {
+    func testAndroidEntryAndOriginBoundary() throws {
+        XCTAssertEqual(Portal.entry.absoluteString, "https://qunbit-relay.onrender.com/")
         XCTAssertEqual(Portal.member.path, "/mi-cuenta.html")
         XCTAssertTrue(Portal.contains(Portal.member))
         let host = try XCTUnwrap(Portal.origin.host)
@@ -10,6 +11,16 @@ final class PortalTests: XCTestCase {
                      "https://\(host)@invalid.example/", "https://a:b@\(host)/", "file:///index.html"] {
             XCTAssertFalse(Portal.contains(try XCTUnwrap(URL(string: text))), text)
         }
+    }
+
+    func testNativeComputeBridgeIsScopedToVolunteerPage() throws {
+        let base = Portal.origin.absoluteString
+        XCTAssertTrue(Portal.volunteerPage(URL(string: base + "/aportacion.html")!))
+        for url in [base + "/aportacion.html#panel", base + "/aportacion.html?test=1",
+                    base + "/mi-cuenta.html", base + "/", "https://example.org/aportacion.html"] {
+            XCTAssertFalse(Portal.volunteerPage(try XCTUnwrap(URL(string:url))), url)
+        }
+        XCTAssertNotNil(Bundle.main.url(forResource:"SharedPortal", withExtension:"js"))
     }
 
     func testEnrollmentSendsOnlyTheServerIssuedMemberCookie() throws {

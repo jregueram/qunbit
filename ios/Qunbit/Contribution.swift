@@ -1,12 +1,13 @@
 import UIKit
 import BackgroundTasks
+import WebKit
 
 private struct Enrollment: Decodable { let enrolled: Bool; let device: String }
 private struct Revocation: Decodable { let revoked: Bool }
 private struct Receipt: Decodable { let accepted: Bool }
 private struct Claim: Decodable { let job: Job? }
-struct ContributionStats: Decodable {
-    struct Count: Decodable {
+struct ContributionStats: Codable {
+    struct Count: Codable {
         let tasks, numerical_tasks, returns, forecasts: Int
         var label: String { "\(numerical_tasks) cálculos · \(returns) rendimientos · \(forecasts) pronósticos" }
     }
@@ -189,6 +190,48 @@ final class Contribution {
         get { UserDefaults.standard.object(forKey:"publicHourlyLimit") as? Int ?? 4 }
         set { UserDefaults.standard.set(max(0,min(60,newValue)), forKey:"publicHourlyLimit"); notify() }
     }
+    func portalState() -> [String: Any] {
+        do {
+            let item = try DeviceVault.read()
+            let mode: String
+            switch item?.phase {
+            case .active?: mode = "on"
+            case .enrolling?: mode = "pending"
+            case .revoking?: mode = "revoke"
+            case nil: mode = "off"
+            }
+            var value: [String: Any] = [
+                "mode": mode, "hourly": hourlyLimit, "model": false,
+                "busy": configuring, "working": working, "message": message,
+                "statsUnavailable": statsUnavailable
+            ]
+            if let device = item?.device { value["device"] = device }
+            if let stats, abs(Date().timeIntervalSince1970 - stats.as_of) <= 120,
+               let data = try? JSONEncoder().encode(stats),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                value["stats"] = json
+            }
+            return value
+        } catch {
+            return ["mode":"unavailable", "hourly":0, "model":false,
+                    "busy":false, "working":false, "message":error.localizedDescription]
+        }
+    }
+    func runFromPortal() {
+        guard let item = try? DeviceVault.read(), item.phase == .active,
+              powerPermits, hourlyLimit > 0 else {
+            notify("Para procesar una tarea, activa la aportación y conecta el móvil a la corriente y a Wi-Fi.")
+            return
+        }
+        guard !working, !configuring else { return }
+        guard Date().timeIntervalSince(lastForegroundRequest) >= 60 else {
+            notify("Ya se ha solicitado una tarea recientemente.")
+            return
+        }
+        lastForegroundRequest = Date()
+        runNow()
+    }
+
     static func numericProfile() -> [String: Any] {
         let cpus = ProcessInfo.processInfo.activeProcessorCount
         return ["protocol": 1, "cpu_class": cpus >= 4 ? "extended" : "simple",
@@ -258,4 +301,45 @@ final class Contribution {
 
 extension Notification.Name {
     static let contributionChanged = Notification.Name("ch.qunbit.contribution.changed")
+}
+
+// The WebKit bridge is registered only in an isolated content world, not in page JS.
+final class VolunteerPortalBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.name == "qunbitCompute", message.frameInfo.isMainFrame,
+              let frameURL = message.frameInfo.request.url, Portal.volunteerPage(frameURL),
+              let pageURL = message.webView?.url, Portal.volunteerPage(pageURL),
+              let request = message.body as? [String: Any],
+              let action = request["action"] as? String else {
+            replyHandler(nil, "Ruta de cómputo no autorizada.")
+            return
+        }
+        Task { @MainActor in
+            let worker = Contribution.shared
+            switch action {
+            case "status":
+                break
+            case "refresh":
+                await worker.refreshStats()
+            case "enable":
+                await worker.enable()
+            case "disable":
+                await worker.disable()
+            case "run":
+                worker.runFromPortal()
+            case "limits":
+                guard let hourly = request["hourly"] as? Int, (0...60).contains(hourly) else {
+                    replyHandler(nil, "Límite fuera de rango.")
+                    return
+                }
+                worker.hourlyLimit = hourly
+            default:
+                replyHandler(nil, "Acción no permitida.")
+                return
+            }
+            replyHandler(worker.portalState(), nil)
+        }
+    }
 }
