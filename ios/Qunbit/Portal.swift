@@ -75,6 +75,18 @@ enum ContributionAPI {
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
+    static func totals(cookie: String) async throws -> ContributionStats {
+        let url = Portal.origin.appendingPathComponent("api/contributions/totals")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (body, rawResponse) = try await session.data(for: request)
+        guard let response = rawResponse as? HTTPURLResponse, response.url == url,
+              response.statusCode == 200, body.count <= 32768 else { throw ClientError.response }
+        return try JSONDecoder().decode(ContributionStats.self, from: body)
+    }
+
     static func post<Response: Decodable>(_ action: String, _ fields: [String: Any],
                                           cookie: String? = nil, as: Response.Type) async throws -> Response {
         let url = Portal.origin.appendingPathComponent("api/contributions/" + action)

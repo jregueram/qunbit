@@ -45,7 +45,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private let web: WKWebView = {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "QunbitIOS/1.0"
+        config.applicationNameForUserAgent = "QunbitIOS/80"
         config.websiteDataStore = .default()
         return WKWebView(frame: .zero, configuration: config)
     }()
@@ -72,10 +72,17 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
             web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             failure.centerXAnchor.constraint(equalTo: view.centerXAnchor), failure.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(red: 20.0/255, green: 45.0/255, blue: 34.0/255, alpha: 1)
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        navigationController?.navigationBar.standardAppearance = appearance
+        navigationController?.navigationBar.scrollEdgeAppearance = appearance
+        navigationController?.navigationBar.tintColor = .white
         let locations = UIMenu(children: [
             UIAction(title: "Mi cuenta", image: UIImage(systemName: "person")) { [weak self] _ in self?.reloadMember() },
             UIAction(title: "Acceso del administrador", image: UIImage(systemName: "lock")) { [weak self] _ in
-                self?.web.load(URLRequest(url: Portal.origin))
+                self?.web.load(URLRequest(url: URL(string: Portal.origin.absoluteString + "/#administrador")!))
             }
         ])
         let pages = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: locations)
@@ -95,6 +102,7 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         web.load(URLRequest(url: Portal.member))
     }
     @objc private func settings() {
+        guard presentedViewController == nil else { return }
         present(UINavigationController(rootViewController: ContributionSettings()), animated: true)
     }
     private func reportFailure(_ error: Error) {
@@ -107,6 +115,15 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        // The member portal's main compute link opens the actual native worker.
+        // Leave the administrator's authenticated aggregate report on the portal.
+        if Portal.contains(url), url.path == "/aportacion.html", url.fragment != "panel",
+           navigationAction.sourceFrame.isMainFrame,
+           navigationAction.navigationType == .linkActivated {
+            decisionHandler(.cancel)
+            settings()
+            return
+        }
         if navigationAction.shouldPerformDownload && Portal.exportable(url) && navigationAction.sourceFrame.isMainFrame {
             decisionHandler(.download)
         } else if Portal.contains(url) {
@@ -183,32 +200,52 @@ final class ContributionSettings: UITableViewController {
     private let worker = Contribution.shared
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Aportación de cómputo"
+        title = "Cómputo compartido"
         tableView.rowHeight = UITableView.automaticDimension
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .contributionChanged, object: nil)
+        Task { await worker.refreshStats() }
     }
     @objc private func refresh() { tableView.reloadData() }
     @objc private func close() { dismiss(animated: true) }
     override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 2 : 3 }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 0 ? worker.message : nil
+        section == 0 ? (worker.message.isEmpty ? "La aportación es opcional." : worker.message) : nil
     }
     override func tableView(_ tableView: UITableView, cellForRowAt index: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         var content = cell.defaultContentConfiguration()
         let item = try? DeviceVault.read()
-        if index.section == 0 {
-            content.text = "Ceder tiempo de cálculo de este dispositivo"
-            content.secondaryText = "Qunbit resumirá series de rendimientos públicos en momentos que iOS permita, con carga externa y una conexión sin medir. El administrador verá un identificador aleatorio, familia de dispositivo, rango de núcleos y trabajos aceptados. La aportación sigue activa al cerrar sesión hasta que la desactives aquí."
+        if index.section == 0 && index.row == 1 {
+            content.text = "Gracias, cerebro de bolsillo"
+            if let stats = worker.stats {
+                content.secondaryText = "Tú (24 h): " + (stats.mine?.label ?? "Sin aportación activa") +
+                    "\nRed global (24 h): " + stats.global_total.label
+                if let mine = stats.mine, stats.global_total.tasks > 0 {
+                    let share = Double(mine.tasks) / Double(stats.global_total.tasks) * 100
+                    content.secondaryText! += String(format: "\n%.1f %% de las tareas públicas recibidas.", share)
+                }
+            } else {
+                content.secondaryText = worker.statsUnavailable ? "Contadores sin conexión." : "Aportación opcional. Pulsa para consultar los recibos."
+            }
+            if let device = item?.device {
+                content.secondaryText = (content.secondaryText ?? "") + "\nIdentificador de aportación: " + device
+            }
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessibilityTraits = .button
+        } else if index.section == 0 {
+            content.text = "Tu móvil, nuestro cerebro global"
+            content.secondaryText = "Comparte voluntariamente cálculos de mercado públicos. Con Wi-Fi, carga externa y temperatura adecuada, iOS puede conceder tiempo de trabajo. El administrador solo verá la capacidad y los recibos de una instalación seudonimizada, no tus finanzas. Puedes detenerlo aquí incluso después de cerrar sesión."
             content.secondaryTextProperties.numberOfLines = 0
             cell.selectionStyle = .none
         } else {
             let active = item?.phase == .active
             if index.row == 0 {
-                content.text = active ? "Desactivar la aportación" : (item != nil ? "Confirmar la baja pendiente" : "Activar en este dispositivo")
+                content.text = active ? "Dejar de compartir" : (item != nil ? "Confirmar la baja pendiente" : "Activar aportación")
                 cell.isUserInteractionEnabled = !worker.configuring
+            } else if index.row == 2 {
+                content.text = "Máximo de tareas por hora: " + String(worker.hourlyLimit)
             } else {
                 content.text = worker.working ? "Procesando…" : "Procesar una tarea ahora"
                 cell.isUserInteractionEnabled = active && !worker.working && !worker.configuring
@@ -221,7 +258,17 @@ final class ContributionSettings: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt index: IndexPath) {
         tableView.deselectRow(at: index, animated: true)
+        if index.section == 0 && index.row == 1 { Task { await worker.refreshStats() }; return }
         guard index.section == 1 else { return }
+        if index.row == 2 {
+            let dialog = UIAlertController(title:"Tareas por hora",message:"Elige el límite de este dispositivo.",preferredStyle:.alert)
+            for n in [0,1,2,4,8,16,60] {
+                dialog.addAction(UIAlertAction(title:String(n),style:.default){ _ in self.worker.hourlyLimit=n })
+            }
+            dialog.addAction(UIAlertAction(title:"Cancelar",style:.cancel))
+            present(dialog,animated:true)
+            return
+        }
         if index.row == 1 { worker.runNow(); return }
         Task {
             if (try? DeviceVault.read()) != nil { await worker.disable() } else { await worker.enable() }

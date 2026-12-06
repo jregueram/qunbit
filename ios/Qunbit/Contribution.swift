@@ -1,10 +1,19 @@
 import UIKit
 import BackgroundTasks
 
-private struct Enrollment: Decodable { let enrolled: Bool }
+private struct Enrollment: Decodable { let enrolled: Bool; let device: String }
 private struct Revocation: Decodable { let revoked: Bool }
 private struct Receipt: Decodable { let accepted: Bool }
 private struct Claim: Decodable { let job: Job? }
+struct ContributionStats: Decodable {
+    struct Count: Decodable {
+        let tasks, numerical_tasks, returns, forecasts: Int
+        var label: String { "\(numerical_tasks) cálculos · \(returns) rendimientos · \(forecasts) pronósticos" }
+    }
+    let as_of: Double
+    let mine: Count?
+    let global_total: Count
+}
 private struct Job: Decodable {
     struct Payload: Decodable { let returns_bp: [Int32] }
     let kind: String
@@ -31,10 +40,39 @@ private struct Job: Decodable {
 final class Contribution {
     static let shared = Contribution()
     private(set) var message = ""
+    private(set) var stats: ContributionStats?
+    private(set) var statsUnavailable = false
+    private var readingStats = false
+
+    func refreshStats() async {
+        guard !readingStats else { return }
+        let captured = generation
+        readingStats = true
+        defer { readingStats = false; notify() }
+        do {
+            let item = try DeviceVault.read()
+            let value: ContributionStats
+            if let item, item.phase == .active {
+                value = try await ContributionAPI.post("stats", ["credential":item.credential], as:ContributionStats.self)
+                guard let current = try DeviceVault.read(), current.phase == .active,
+                      current.credential == item.credential else { return }
+            } else {
+                let cookie = try await Portal.memberCookie()
+                value = try await ContributionAPI.totals(cookie: cookie)
+            }
+            guard captured == generation else { return }
+            let age = Date().timeIntervalSince1970 - value.as_of
+            guard age.isFinite, age >= -30, age <= 120 else { throw ClientError.expired }
+            stats = value; statsUnavailable = false
+        } catch {
+            if captured == generation { stats = nil; statsUnavailable = true }
+        }
+    }
     private(set) var configuring = false
     private(set) var working = false
     private var generation = 0
     private var work: Task<Void, Never>?
+    private var lastForegroundRequest: Date = .distantPast
 
     private func notify(_ text: String? = nil) {
         if let text { message = text }
@@ -63,7 +101,17 @@ final class Contribution {
         guard !configuring else { return }
         do {
             guard let item = try DeviceVault.read() else { return }
-            if item.phase == .active { return }
+            if item.phase == .active {
+                schedule()
+                await refreshStats()
+                // Foreground work is opportunistic, not a continuous background promise.
+                if powerPermits && hourlyLimit > 0 &&
+                    Date().timeIntervalSince(lastForegroundRequest) >= 60 {
+                    lastForegroundRequest = Date()
+                    runNow()
+                }
+                return
+            }
             await disable()
         } catch { notify(error.localizedDescription) }
     }
@@ -82,13 +130,27 @@ final class Contribution {
             let bucket = cpus <= 2 ? "1-2" : cpus <= 4 ? "3-4" : cpus <= 8 ? "5-8" : "9+"
             let family = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
             let reply = try await ContributionAPI.post("enroll", [
-                "credential": item.credential, "consent": true, "family": family, "cores": bucket
+                "credential": item.credential, "consent": true, "family": family, "cores": bucket,
+                "capacity": Self.numericProfile()
             ], cookie: cookie, as: Enrollment.self)
-            guard reply.enrolled else { throw ClientError.response }
+            guard reply.enrolled, reply.device.utf8.count == 24,
+                  reply.device.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw ClientError.response
+            }
+            item.device = reply.device
             item.phase = .active
             try DeviceVault.write(item)
             notify("Aportación activada en este dispositivo.")
             schedule()
+            await refreshStats()
+            // The button is explicit consent. Start at most one bounded task when
+            // power constraints permit, instead of waiting for an iOS background slot.
+            if powerPermits && hourlyLimit > 0 {
+                Task { @MainActor in
+                    lastForegroundRequest = Date()
+                    runNow()
+                }
+            }
         } catch {
             notify(error.localizedDescription)
         }
@@ -99,6 +161,7 @@ final class Contribution {
         configuring = true
         defer { configuring = false; notify() }
         generation += 1
+        stats = nil; statsUnavailable = false
         work?.cancel()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Portal.taskID)
         do {
@@ -122,26 +185,44 @@ final class Contribution {
             (info.thermalState == .nominal || info.thermalState == .fair)
     }
 
+    var hourlyLimit: Int {
+        get { UserDefaults.standard.object(forKey:"publicHourlyLimit") as? Int ?? 4 }
+        set { UserDefaults.standard.set(max(0,min(60,newValue)), forKey:"publicHourlyLimit"); notify() }
+    }
+    static func numericProfile() -> [String: Any] {
+        let cpus = ProcessInfo.processInfo.activeProcessorCount
+        return ["protocol": 1, "cpu_class": cpus >= 4 ? "extended" : "simple",
+            "runtime_id": NSNull(), "model_id": NSNull(), "model_sha256": NSNull(),
+            "context_tokens": 0, "max_output_tokens": 0, "safety_tokens": 0, "counting_mode": "none"]
+    }
+
     private func processOne() async throws {
         guard let item = try DeviceVault.read(), item.phase == .active else { throw CancellationError() }
         let captured = generation
         func check() throws {
             try Task.checkCancellation()
-            guard generation == captured else { throw CancellationError() }
+            guard generation == captured,
+                  let active = try DeviceVault.read(), active.phase == .active,
+                  active.credential == item.credential else { throw CancellationError() }
             guard powerPermits else { throw ClientError.unavailable }
         }
         try check()
-        let claim = try await ContributionAPI.post("claim", ["credential": item.credential], as: Claim.self)
+        guard hourlyLimit > 0 else { return }
+        let claim = try await ContributionAPI.post("claim", ["credential": item.credential,
+            "limits": ["hourly": hourlyLimit, "model": false] as [String:Any],
+            "capacity": Self.numericProfile()], as: Claim.self)
         try check()
         guard let job = claim.job else { notify("La plataforma no tiene tareas disponibles ahora."); return }
         let result = try job.summary(now: Date())
         try check()
+        guard Date().timeIntervalSince1970 < job.expires else { throw ClientError.expired }
         let receipt = try await ContributionAPI.post("complete", [
             "credential": item.credential, "id": job.id, "token": job.token, "result": result
         ], as: Receipt.self)
         try Task.checkCancellation()
         guard receipt.accepted else { throw ClientError.response }
         notify("La plataforma ha verificado una tarea de este dispositivo.")
+        await refreshStats()
     }
 
     private func start(completion: @escaping (Bool) -> Void) {

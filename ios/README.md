@@ -12,4 +12,40 @@ El único trabajo admitido es resumir hasta 32 rendimientos públicos en puntos 
 
 iOS decide cuándo concede tiempo a BGProcessingTask y puede interrumpirlo. No hay calendario garantizado. Una revisión en dispositivo físico debe verificar la ejecución oportunista, consumo y revocación antes de distribuir la beta. El cliente no incorpora inferencia local de Qwen, autoactualización de APK ni todos los puentes específicos de Android. El proyecto se distribuye inicialmente como código fuente.
 
+## Plataformas oficiales
+Qunbit se dirige exclusivamente a iOS (iPhone y iPad compatibles), Android y Windows.
+El proyecto Xcode solo admite iphoneos/iphonesimulator; Mac Catalyst y los destinos
+Mac y Vision diseñados para iOS quedan desactivados. Un ejecutor macOS es una
+herramienta de compilación de iOS, no un producto de escritorio.
+La referencia de interfaz y API es el Android 2.0.0-beta.29 (80).
+El identificador de app se mantiene estable; la versión iOS es 2.0.0, build 80.
+
 Fuentes: [BGProcessingTask](https://developer.apple.com/documentation/backgroundtasks/bgprocessingtask) · [App Review Guidelines, apartados 2.4.2 y 2.5.4](https://developer.apple.com/app-store/review/guidelines/).
+
+## Compilación y entrega iOS 80
+La rama ios-parity-beta80 activa la acción Qunbit iOS. Ejecuta las pruebas
+del resumen C y los tests Xcode en el simulador; después compila el destino
+genérico de iPhone en ARM64 y conserva un IPA sin firma con su SHA-256
+y el commit de procedencia. No se publica automáticamente en App Store.
+Un IPA sin firma no puede instalarse por sí solo: necesita un perfil de
+aprovisionamiento y una firma de desarrollo autorizados por Apple.
+La cuenta personal de Apple puede emplearse para pruebas propias gratuitas,
+con renovación periódica del perfil. Esta modalidad no es distribución general.
+No se incluyen secretos, datos de cuentas ni certificados de firma.
+
+## Pruebas físicas de aceptación
+Dispositivos previstos: iPhone 14 e iPhone 16 Pro Max, con iOS 17 o posterior.
+Utilizar la misma versión 80, el mismo origen HTTPS y el mismo procedimiento
+de firma autorizado. Registrar versión de iOS y compilación por dispositivo.
+Usar cuentas individuales independientes de la cartera del propietario.
+Comprobar alta, capital paper personalizado, persistencia, navegación y cierre
+de sesión, sin accesos a la administración.
+En cada iPhone activar el cómputo mediante consentimiento explícito. Anotar
+su identificador aleatorio de aportación y cotejarlo con el panel del HP.
+Probar conectado a Wi-Fi y alimentación externa; comparar el primer recibo,
+tiempo, trabajos aceptados, espera de cola y los contadores globales.
+Verificar que el modo de bajo consumo, la temperatura y la revocación impiden
+enviar trabajo no permitido. No garantizar intervalos de segundo plano.
+La fase inicial comprueba cálculos numéricos nativos. Inferencia Qwen,
+biometría, actualizaciones y paridad completa de todos los puentes requieren
+validación adicional. No se declara paridad total por compilar el binario.

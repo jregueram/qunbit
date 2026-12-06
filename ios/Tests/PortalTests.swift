@@ -24,6 +24,22 @@ final class PortalTests: XCTestCase {
         XCTAssertEqual(try Portal.memberCookieHeader([member, owner, other]), "__Host-qunbit-community=fixture")
     }
 
+    @MainActor func testNumericalWorkerDoesNotAdvertiseUnmeasuredModel() {
+        let p = Contribution.numericProfile()
+        XCTAssertEqual(p["protocol"] as? Int, 1)
+        XCTAssertEqual(p["context_tokens"] as? Int, 0)
+        XCTAssertEqual(p["counting_mode"] as? String, "none")
+        XCTAssertTrue(p["runtime_id"] is NSNull)
+        XCTAssertTrue(p["model_sha256"] is NSNull)
+    }
+
+    func testInstallationIdentifierIsOptionalForExistingKeychainRecords() throws {
+        let legacy = Data(#"{"phase":"active","credential":"fixture"}"#.utf8)
+        let item = try JSONDecoder().decode(Installation.self, from: legacy)
+        XCTAssertEqual(item.phase, .active)
+        XCTAssertNil(item.device)
+    }
+
     func testBackgroundTaskIsDeclaredWithoutContinuousModes() {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String], ["processing"])
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String], [Portal.taskID])

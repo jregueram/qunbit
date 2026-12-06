@@ -1,7 +1,7 @@
 name: Qunbit iOS
 on:
   push:
-    branches: [main]
+    branches: [main, ios-parity-beta80]
     paths: ['ios/**', '.github/workflows/ios.yml']
   workflow_dispatch:
 
@@ -46,3 +46,31 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/QunbitBuild" -destination "id=$device" -parallel-testing-enabled NO test
           xcrun simctl install "$device" "$RUNNER_TEMP/QunbitBuild/Build/Products/Debug-iphonesimulator/Qunbit.app"
           xcrun simctl launch --terminate-running-process "$device" ch.qunbit.terminal
+
+      - name: Compile physical iPhone app and package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/Qunbit.xcodeproj -scheme Qunbit -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/QunbitDevice" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO build
+          app="$RUNNER_TEMP/QunbitDevice/Build/Products/Release-iphoneos/Qunbit.app"
+          test -f "$app/Qunbit"
+          test "$(xcrun lipo -archs "$app/Qunbit")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 80
+          mkdir -p "$RUNNER_TEMP/ios-output/Payload"
+          ditto "$app" "$RUNNER_TEMP/ios-output/Payload/Qunbit.app"
+          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build80-unsigned.ipa Payload)
+          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build80-unsigned.ipa > SHA256SUMS.txt)
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ios-output/SOURCE_COMMIT.txt"
+      - name: Retain verified unsigned iOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qunbit-iOS-build80-unsigned
+          path: |
+            ${{ runner.temp }}/ios-output/Qunbit-ios-build80-unsigned.ipa
+            ${{ runner.temp }}/ios-output/SHA256SUMS.txt
+            ${{ runner.temp }}/ios-output/SOURCE_COMMIT.txt
+          if-no-files-found: error
+          retention-days: 7

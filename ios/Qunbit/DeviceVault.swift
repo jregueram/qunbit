@@ -5,6 +5,7 @@ struct Installation: Codable {
     enum Phase: String, Codable { case active, enrolling, revoking }
     var phase: Phase
     let credential: String
+    var device: String? = nil
 
     static func new() throws -> Installation {
         var bytes = [UInt8](repeating: 0, count: 32)
