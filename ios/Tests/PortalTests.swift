@@ -22,29 +22,56 @@ final class PortalTests: XCTestCase {
                                                   active: true, permitted: true, limit: 4, busy: false))
     }
 
+    private func withFixtureOrigin(_ body: () throws -> Void) rethrows {
+        let old = UserDefaults.standard.object(forKey: Portal.originKey)
+        UserDefaults.standard.set("https://fixture.tailtest.ts.net", forKey: Portal.originKey)
+        defer {
+            if let old { UserDefaults.standard.set(old, forKey: Portal.originKey) }
+            else { UserDefaults.standard.removeObject(forKey: Portal.originKey) }
+        }
+        try body()
+    }
+
+    func testPrivateOriginValidation() {
+        XCTAssertNotNil(Portal.validatedOrigin("https://fixture.tailtest.ts.net"))
+        for invalid in ["http://fixture.tailtest.ts.net","https://fixture.tailtest.ts.net/",
+                        "https://fixture.tailtest.ts.net:443","https://fixture.tailtest.ts.net?x=1",
+                        "https://fixture.tailtest.ts.net#x","https://fixture.tailtest.ts.net.evil.example",
+                        "https://user@fixture.tailtest.ts.net","https://ts.net","https://public.example",
+                        "https://qunbit-relay.onrender.com","https://fixture.tailtest.ts.net/path"] {
+            XCTAssertNil(Portal.validatedOrigin(invalid), invalid)
+        }
+    }
+
     func testAndroidEntryAndOriginBoundary() throws {
-        XCTAssertEqual(Portal.entry.absoluteString, "https://qunbit-relay.onrender.com/")
-        XCTAssertEqual(Portal.member.path, "/mi-cuenta.html")
-        XCTAssertTrue(Portal.contains(Portal.member))
-        let host = try XCTUnwrap(Portal.origin.host)
+      try withFixtureOrigin {
+        XCTAssertEqual(Portal.entry?.absoluteString, "https://fixture.tailtest.ts.net/")
+        let member = try XCTUnwrap(Portal.member)
+        XCTAssertEqual(member.path, "/mi-cuenta.html")
+        XCTAssertTrue(Portal.contains(member))
+        let host = try XCTUnwrap(Portal.origin?.host)
         for text in ["http://\(host)/", "https://login.\(host)/", "https://\(host):444/",
                      "https://\(host)@invalid.example/", "https://a:b@\(host)/", "file:///index.html"] {
             XCTAssertFalse(Portal.contains(try XCTUnwrap(URL(string: text))), text)
         }
+      }
     }
 
     func testNativeComputeBridgeIsScopedToVolunteerPage() throws {
-        let base = Portal.origin.absoluteString
+      try withFixtureOrigin {
+        let base = try XCTUnwrap(Portal.origin).absoluteString
         XCTAssertTrue(Portal.volunteerPage(URL(string: base + "/aportacion.html")!))
         for url in [base + "/aportacion.html#panel", base + "/aportacion.html?test=1",
                     base + "/mi-cuenta.html", base + "/", "https://example.org/aportacion.html"] {
             XCTAssertFalse(Portal.volunteerPage(try XCTUnwrap(URL(string:url))), url)
         }
         XCTAssertNotNil(Bundle.main.url(forResource:"SharedPortal", withExtension:"js"))
+      }
     }
 
     func testEnrollmentSendsOnlyTheServerIssuedMemberCookie() throws {
-        let host = try XCTUnwrap(Portal.origin.host)
+      try withFixtureOrigin {
+        let host = try XCTUnwrap(Portal.origin?.host)
         func cookie(_ name: String, _ domain: String) throws -> HTTPCookie {
             try XCTUnwrap(HTTPCookie(properties: [.domain: domain, .path: "/", .secure: "TRUE", .name: name, .value: "fixture"]))
         }
@@ -53,6 +80,7 @@ final class PortalTests: XCTestCase {
         let other = try cookie("__Host-qunbit-community", "elsewhere.example")
         XCTAssertThrowsError(try Portal.memberCookieHeader([owner, other]))
         XCTAssertEqual(try Portal.memberCookieHeader([member, owner, other]), "__Host-qunbit-community=fixture")
+      }
     }
 
     @MainActor func testNumericalWorkerDoesNotAdvertiseUnmeasuredModel() {

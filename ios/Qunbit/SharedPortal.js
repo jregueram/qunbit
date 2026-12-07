@@ -5,7 +5,7 @@
 "use strict";
 (() => {
   const valid = () => location.protocol === "https:" &&
-    location.hostname === "qunbit-relay.onrender.com" &&
+    location.hostname === "__QUNBIT_PINNED_HOST__" &&
     (location.port === "" || location.port === "443") &&
     location.pathname === "/aportacion.html" && !location.search && !location.hash;
   if (!valid()) return;

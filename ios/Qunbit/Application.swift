@@ -24,7 +24,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = Terminal()
+        window.rootViewController = Portal.origin == nil ? PortalSetup() : Terminal()
         self.window = window
         window.makeKeyAndVisible()
     }
@@ -60,16 +60,80 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
+// The private MagicDNS hostname is entered on the device, never compiled
+// into the public source or discovered through an untrusted web page.
+final class PortalSetup: UIViewController {
+    private let field = UITextField()
+    private let status = UILabel()
+    private let button = UIButton(type: .system)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Terminal.ink
+        let heading = UILabel()
+        heading.text = "Conectar Qunbit a tu servidor privado"
+        heading.textColor = .white
+        heading.font = .preferredFont(forTextStyle: .title2)
+        heading.numberOfLines = 0
+        let help = UILabel()
+        help.text = "Conecta primero Tailscale. Introduce el origen HTTPS exacto de tu HP, sin ruta ni puerto. No se transferirán las credenciales de la instalación anterior."
+        help.textColor = .white
+        help.numberOfLines = 0
+        field.placeholder = "https://equipo.red.ts.net"
+        field.textContentType = .URL
+        field.keyboardType = .URL
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.borderStyle = .roundedRect
+        button.setTitle("Validar y fijar servidor", for: .normal)
+        button.tintColor = .white
+        button.addTarget(self, action: #selector(connect), for: .touchUpInside)
+        status.textColor = .white
+        status.numberOfLines = 0
+        let stack = UIStackView(arrangedSubviews: [heading, help, field, button, status])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 32)
+        ])
+    }
+    @objc private func connect() {
+        guard let value = field.text, Portal.validatedOrigin(value) != nil else {
+            status.text = "Introduce un origen HTTPS MagicDNS válido, sin barra final."
+            return
+        }
+        view.endEditing(true)
+        button.isEnabled = false
+        field.isEnabled = false
+        status.text = "Comprobando el servidor paper por TLS…"
+        Task { @MainActor in
+            defer { button.isEnabled = true; field.isEnabled = true }
+            do {
+                try await Portal.verifyAndPin(value)
+                view.window?.rootViewController = Terminal()
+            } catch {
+                status.text = "No se pudo verificar el servidor. Revisa Tailscale y el origen exacto."
+            }
+        }
+    }
+}
+
 final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     static let ink = UIColor(red: 18.0/255, green: 37.0/255, blue: 30.0/255, alpha: 1)
     private let web: WKWebView = {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "QunbitIOS/83"
+        config.applicationNameForUserAgent = "QunbitIOS/87"
         config.websiteDataStore = .default()
         // The helper sees the shared DOM in an isolated content world; ordinary
         // portal scripts never gain access to the installation credential.
-        if let sourceURL = Bundle.main.url(forResource: "SharedPortal", withExtension: "js"),
-           let source = try? String(contentsOf: sourceURL, encoding: .utf8) {
+        if let host = Portal.origin?.host,
+           let sourceURL = Bundle.main.url(forResource: "SharedPortal", withExtension: "js"),
+           let template = try? String(contentsOf: sourceURL, encoding: .utf8) {
+            let source = template.replacingOccurrences(of: "__QUNBIT_PINNED_HOST__", with: host)
             let controller = config.userContentController
             controller.addScriptMessageHandler(VolunteerPortalBridge(), contentWorld: .defaultClient, name: "qunbitCompute")
             controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
@@ -114,7 +178,8 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     @objc private func retryPortal() {
         failure.isHidden = true
         web.isHidden = false
-        web.load(URLRequest(url: retryURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        guard let url = retryURL, Portal.contains(url) else { return }
+        web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let url = webView.url, Portal.contains(url) {

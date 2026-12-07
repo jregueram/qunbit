@@ -2,11 +2,46 @@ import Foundation
 import WebKit
 
 enum Portal {
-    static let origin = URL(string: "https://qunbit-relay.onrender.com")!
-    // Android TerminalActivity starts at the same HTTPS root. The server,
-    // not the app shell, chooses the authenticated role and destination.
-    static let entry = URL(string: origin.absoluteString + "/")!
-    static let member = origin.appendingPathComponent("mi-cuenta.html")
+    static let originKey = "qunbitPinnedTailnetOrigin"
+    static func validatedOrigin(_ text: String) -> URL? {
+        guard let url = URL(string: text), let host = url.host,
+              url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
+              url.path.isEmpty, url.query == nil, url.fragment == nil,
+              text == "https://" + host,
+              host.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$"#,
+                         options: .regularExpression) != nil else { return nil }
+        return url
+    }
+    static var origin: URL? {
+        UserDefaults.standard.string(forKey: originKey).flatMap(validatedOrigin)
+    }
+    static var entry: URL? { origin.flatMap { URL(string: $0.absoluteString + "/") } }
+    static var member: URL? { origin?.appendingPathComponent("mi-cuenta.html") }
+
+    // Only the native setup screen can pin a host, after an unauthenticated
+    // TLS check. Never copy cookies, tokens, or the old installation secret.
+    @MainActor static func verifyAndPin(_ text: String) async throws {
+        guard origin == nil, let candidate = validatedOrigin(text) else { throw ClientError.response }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
+        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let endpoint = candidate.appendingPathComponent("api/config")
+        let (body, raw) = try await session.data(from: endpoint)
+        guard let response = raw as? HTTPURLResponse, response.url == endpoint,
+              response.statusCode == 200, body.count <= 8192,
+              let info = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              info["origin"] as? String == candidate.absoluteString,
+              info["mode"] as? String == "paper", info["engine_connected"] as? Bool == true,
+              let version = info["release_version"] as? String, !version.isEmpty,
+              origin == nil else { throw ClientError.response }
+        UserDefaults.standard.set(candidate.absoluteString, forKey: originKey)
+    }
     static func volunteerPage(_ url: URL) -> Bool {
         contains(url) && url.path == "/aportacion.html" &&
             (url.fragment == nil || url.fragment == "") && url.query == nil
@@ -14,7 +49,8 @@ enum Portal {
     static let taskID = "ch.qunbit.terminal.contribution"
 
     static func contains(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == origin.host &&
+        guard let host = origin?.host else { return false }
+        return url.scheme?.lowercased() == "https" && url.host?.lowercased() == host &&
         (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
     }
 
@@ -32,7 +68,7 @@ enum Portal {
     }
 
     static func memberCookieHeader(_ cookies: [HTTPCookie]) throws -> String {
-        let host = origin.host!
+        guard let host = origin?.host else { throw ClientError.memberRequired }
         let session = cookies.filter { cookie in
             let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
             return domain == host && cookie.name == "__Host-qunbit-community" && cookie.isSecure &&
@@ -83,7 +119,8 @@ enum ContributionAPI {
     }()
 
     static func totals(cookie: String) async throws -> ContributionStats {
-        let url = Portal.origin.appendingPathComponent("api/contributions/totals")
+        guard let origin = Portal.origin else { throw ClientError.network }
+        let url = origin.appendingPathComponent("api/contributions/totals")
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -96,11 +133,12 @@ enum ContributionAPI {
 
     static func post<Response: Decodable>(_ action: String, _ fields: [String: Any],
                                           cookie: String? = nil, as: Response.Type) async throws -> Response {
-        let url = Portal.origin.appendingPathComponent("api/contributions/" + action)
+        guard let origin = Portal.origin else { throw ClientError.network }
+        let url = origin.appendingPathComponent("api/contributions/" + action)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Portal.origin.absoluteString, forHTTPHeaderField: "Origin")
+        request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         if let cookie { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
         request.httpBody = try JSONSerialization.data(withJSONObject: fields)
         let (body, rawResponse) = try await session.data(for: request)

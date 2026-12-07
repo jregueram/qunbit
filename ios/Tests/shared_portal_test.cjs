@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const source = fs.readFileSync(path.join(__dirname, "../Qunbit/SharedPortal.js"), "utf8");
+const template = fs.readFileSync(path.join(__dirname, "../Qunbit/SharedPortal.js"), "utf8");
+const source = template.replace("__QUNBIT_PINNED_HOST__", "fixture.tailtest.ts.net");
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function fixture(hash="", pathname="/aportacion.html", hostname="qunbit-relay.onrender.com") {
+function fixture(hash="", pathname="/aportacion.html", hostname="fixture.tailtest.ts.net") {
   const nodes = new Map(), calls = [];
   function el(id) {
     if (!nodes.has(id)) nodes.set(id, {id, hidden:true, disabled:false, textContent:"", valueAsNumber:4,
@@ -41,7 +42,7 @@ test("shared compute page uses native worker, never silently enrolls",async()=>{
  assert.equal(x.state.mode,"off");
 });
 test("no native bridge use on owner panel, other origins or account views",async()=>{
- for(const x of [fixture("#panel"),fixture("","/mi-cuenta.html"),fixture("","/aportacion.html","other.test")]){
+ for(const x of [fixture("#panel"),fixture("","/mi-cuenta.html"),fixture("","/aportacion.html","other.test"),fixture("","/aportacion.html","qunbit-relay.onrender.com"),fixture("","/aportacion.html","other.tailtest.ts.net")]){
   await flush();assert.equal(x.calls.length,0);
  }
 });

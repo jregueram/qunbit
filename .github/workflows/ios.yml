@@ -88,18 +88,18 @@ jobs:
           test -f "$app/Frameworks/llama.framework/llama"
           test -z "$(find "$app" -name '*.gguf' -print -quit)"
           test "$(xcrun lipo -archs "$app/Qunbit")" = arm64
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 83
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 87
           mkdir -p "$RUNNER_TEMP/ios-output/Payload"
           ditto "$app" "$RUNNER_TEMP/ios-output/Payload/Qunbit.app"
-          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build83-unsigned.ipa Payload)
-          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build83-unsigned.ipa > SHA256SUMS.txt)
+          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build87-unsigned.ipa Payload)
+          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build87-unsigned.ipa > SHA256SUMS.txt)
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ios-output/SOURCE_COMMIT.txt"
       - name: Retain verified unsigned iOS package
         uses: actions/upload-artifact@v4
         with:
-          name: Qunbit-iOS-build83-unsigned
+          name: Qunbit-iOS-build87-unsigned
           path: |
-            ${{ runner.temp }}/ios-output/Qunbit-ios-build83-unsigned.ipa
+            ${{ runner.temp }}/ios-output/Qunbit-ios-build87-unsigned.ipa
             ${{ runner.temp }}/ios-output/SHA256SUMS.txt
             ${{ runner.temp }}/ios-output/SOURCE_COMMIT.txt
           if-no-files-found: error

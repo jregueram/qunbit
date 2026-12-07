@@ -18,12 +18,15 @@ struct Installation: Codable {
 }
 
 enum DeviceVault {
-    private static var key: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "ch.qunbit.contribution",
-         kSecAttrAccount as String: "installation"]
+    // Keep the legacy Keychain record intact, but never send its secret
+    // to a newly configured host. Enrollment requires fresh consent.
+    private static var key: [String: Any]? {
+        guard let host = Portal.origin?.host else { return nil }
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "ch.qunbit.contribution",
+                kSecAttrAccount as String: "installation@" + host]
     }
     static func read() throws -> Installation? {
-        var query = key
+        guard var query = key else { return nil }
         query[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -32,6 +35,7 @@ enum DeviceVault {
         return try JSONDecoder().decode(Installation.self, from: data)
     }
     static func write(_ item: Installation) throws {
+        guard let key = key else { throw ClientError.vault }
         let data = try JSONEncoder().encode(item)
         let update = [kSecValueData as String: data]
         let status = SecItemUpdate(key as CFDictionary, update as CFDictionary)
@@ -43,6 +47,7 @@ enum DeviceVault {
         } else if status != errSecSuccess { throw ClientError.vault }
     }
     static func clear() throws {
+        guard let key = key else { throw ClientError.vault }
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw ClientError.vault }
     }

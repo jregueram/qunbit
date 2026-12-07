@@ -50,8 +50,14 @@ final class Contribution {
     private var modelSample: [String:Int] = [:]
     private var lastModelAttempt = Date.distantPast
     private var modelAllowed: Bool {
-        get { UserDefaults.standard.bool(forKey:"publicQwenAllowed") }
-        set { UserDefaults.standard.set(newValue,forKey:"publicQwenAllowed") }
+        get {
+            guard let host = Portal.origin?.host else { return false }
+            return UserDefaults.standard.bool(forKey:"publicQwenAllowed@" + host)
+        }
+        set {
+            guard let host = Portal.origin?.host else { return }
+            UserDefaults.standard.set(newValue,forKey:"publicQwenAllowed@" + host)
+        }
     }
 
     func setModelPermission(_ value: Bool) async {
