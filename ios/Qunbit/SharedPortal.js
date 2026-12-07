@@ -21,7 +21,7 @@
     if (!valid()) return;
     state = value;
     const mode = value.mode;
-    $("allow-model").disabled = mode !== "on" || value.modelPreparing === true;
+    $("allow-model").disabled = mode !== "on";
     const modelStatus=$("ios-model-state");
     if(modelStatus) modelStatus.textContent=value.modelReady?"Qwen validado · contexto 2.048 tokens":value.modelPreparing?"Preparando modelo local…":value.model?"Modelo pendiente de validar":"Modelo local desactivado";
     $("enable").hidden = mode !== "off";

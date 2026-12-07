@@ -46,6 +46,7 @@ final class Contribution {
     private var readingStats = false
     private var modelReady = false
     private var modelPreparing = false
+    private var modelTask: Task<Void,Never>?
     private var modelSample: [String:Int] = [:]
     private var lastModelAttempt = Date.distantPast
     private var modelAllowed: Bool {
@@ -57,13 +58,17 @@ final class Contribution {
         guard let item = try? DeviceVault.read(), item.phase == .active else { return }
         if !value {
             modelAllowed = false; modelReady = false
+            modelTask?.cancel()
             work?.cancel()
             notify("Modelo local desactivado; cálculo numérico disponible.")
             return
         }
         modelAllowed = true
         guard powerPermits else { notify("Conecta el dispositivo a la corriente para preparar el modelo."); return }
-        await prepareModel(download:true)
+        guard !modelPreparing else { return }
+        modelTask = Task { @MainActor in
+            await prepareModel(download:true)
+        }
     }
     private func prepareModel(download: Bool) async {
         guard modelAllowed, !modelPreparing, !modelReady, powerPermits else { return }
@@ -208,6 +213,7 @@ final class Contribution {
         defer { configuring = false; notify() }
         generation += 1
         modelAllowed = false; modelReady = false
+        modelTask?.cancel()
         stats = nil; statsUnavailable = false
         work?.cancel()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Portal.taskID)

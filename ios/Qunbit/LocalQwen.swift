@@ -1,6 +1,17 @@
 import Foundation
 import CryptoKit
 
+private final class ModelRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let url=request.url, url.scheme=="https", url.user==nil, url.password==nil else {
+            completionHandler(nil); return
+        }
+        completionHandler(request)
+    }
+}
+
 // The model is data, never downloaded executable code. The native framework
 // is pinned and linked during CI. No account credentials go to the model host.
 actor LocalQwen {
@@ -20,7 +31,7 @@ actor LocalQwen {
         c.allowsConstrainedNetworkAccess = false
         c.timeoutIntervalForRequest = 60
         c.timeoutIntervalForResource = 900
-        return URLSession(configuration:c)
+        return URLSession(configuration:c,delegate:ModelRedirects(),delegateQueue:nil)
     }()
 
     static func verify(_ file: URL) throws {
@@ -78,6 +89,11 @@ actor LocalQwen {
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
         let model = directory.appendingPathComponent("qwen-\(Self.digest).gguf")
+        if fm.fileExists(atPath:model.path), download {
+            do { try Self.verify(model) }
+            catch is CancellationError { throw CancellationError() }
+            catch { try fm.removeItem(at:model) }
+        }
         if !fm.fileExists(atPath:model.path) {
             guard download else { throw ClientError.unavailable }
             let (temporary, response) = try await session.download(from:Self.remote)

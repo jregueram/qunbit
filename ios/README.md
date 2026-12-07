@@ -76,3 +76,5 @@ tarea numérica aceptada tras el alta. No contiene claves de firma.
 
 ## Build 83 (candidato)
 Integra llama.cpp b12986 nativo y el mismo GGUF verificado de Android. Descarga opcional del modelo por Wi-Fi, sin incluirlo en el IPA. CPU, contexto 2048, reserva 64, salida 8, gramática UP/FLAT/DOWN. No se anuncia un modelo antes de una inferencia satisfactoria. CI debe ejecutar la prueba GGUF real y generar un IPA ARM64 que incluya el framework. Requiere el servidor que admita el identificador de runtime iOS. Los pronósticos siguen siendo evidencia pública, no órdenes privadas ni beneficio demostrado.
+
+Dependencias: llama.cpp (MIT), distribución oficial https://github.com/ggml-org/llama.cpp/tree/78ab1ed222410777bc1431254de47f2fae04428f; Qwen2.5-0.5B-Instruct-GGUF (Apache-2.0), https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF. El modelo no se redistribuye en el IPA.

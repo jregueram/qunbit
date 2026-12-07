@@ -39,3 +39,7 @@ data-*/
 SPOT_SIGNAL_INCIDENTS.json
 incidentes-repetidos.json
 !/extensions/hybrid/qunbit_extension/resources/original_qunbit.zip
+
+# CI-only dependencies; never commit model weights or binary frameworks.
+ios/Vendor/
+ios/Tests/fixture.gguf
