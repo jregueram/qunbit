@@ -2,6 +2,20 @@ import XCTest
 @testable import Qunbit
 
 final class PortalTests: XCTestCase {
+    @MainActor func testForegroundWorkRequiresConsentPowerAndCooldown() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let old = now.addingTimeInterval(-60)
+        XCTAssertTrue(Contribution.foregroundDue(now: now, last: old, active: true,
+                                                 permitted: true, limit: 4, busy: false))
+        for (active, power, limit, busy) in [(false,true,4,false), (true,false,4,false),
+                                            (true,true,0,false), (true,true,4,true)] {
+            XCTAssertFalse(Contribution.foregroundDue(now: now, last: old, active: active,
+                                                      permitted: power, limit: limit, busy: busy))
+        }
+        XCTAssertFalse(Contribution.foregroundDue(now: now, last: now.addingTimeInterval(-59),
+                                                  active: true, permitted: true, limit: 4, busy: false))
+    }
+
     func testAndroidEntryAndOriginBoundary() throws {
         XCTAssertEqual(Portal.entry.absoluteString, "https://qunbit-relay.onrender.com/")
         XCTAssertEqual(Portal.member.path, "/mi-cuenta.html")

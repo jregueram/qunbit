@@ -63,3 +63,13 @@ todavía no se ha integrado. La pantalla compartida indica esta limitación y
 mantiene el ajuste de tareas por hora, la revocación y una tarea manual limitada.
 La compilación ARM64 sin firma es Qunbit-ios-build81-unsigned.ipa. Requiere
 validación de Xcode y prueba física de ambos roles y del cómputo real.
+
+## Build 82
+El cliente conserva la interfaz compartida de Qunbit y vuelve a comprobar
+la disponibilidad de trabajos numéricos cada minuto mientras su escena esté
+activa. No inicia trabajos sin consentimiento, carga externa, condiciones
+térmicas válidas ni un límite horario positivo. El servidor aplica el límite
+por instalación. El segundo plano continúa dependiendo de iOS, no se promete
+una frecuencia constante. No se afirma que exista inferencia Qwen local ni
+rendimiento medido sin recibos aceptados. La prueba física debe acreditar una
+tarea numérica aceptada tras el alta. No contiene claves de firma.

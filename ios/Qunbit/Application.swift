@@ -19,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let cover = UIView()
+    private var foregroundLoop: Task<Void, Never>?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -29,6 +30,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
+        foregroundLoop?.cancel()
+        foregroundLoop = nil
         guard let window else { return }
         cover.backgroundColor = Terminal.ink
         cover.frame = window.bounds
@@ -38,7 +41,22 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         cover.removeFromSuperview()
-        Task { await Contribution.shared.resume() }
+        foregroundLoop?.cancel()
+        foregroundLoop = Task { @MainActor in
+            await Contribution.shared.resume()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) }
+                catch { break }
+                guard UIApplication.shared.applicationState == .active,
+                      !Task.isCancelled else { break }
+                await Contribution.shared.foregroundTick()
+            }
+        }
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        foregroundLoop?.cancel()
+        foregroundLoop = nil
     }
 }
 
@@ -46,7 +64,7 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     static let ink = UIColor(red: 18.0/255, green: 37.0/255, blue: 30.0/255, alpha: 1)
     private let web: WKWebView = {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "QunbitIOS/81"
+        config.applicationNameForUserAgent = "QunbitIOS/82"
         config.websiteDataStore = .default()
         // The helper sees the shared DOM in an isolated content world; ordinary
         // portal scripts never gain access to the installation credential.

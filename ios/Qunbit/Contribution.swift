@@ -105,12 +105,7 @@ final class Contribution {
             if item.phase == .active {
                 schedule()
                 await refreshStats()
-                // Foreground work is opportunistic, not a continuous background promise.
-                if powerPermits && hourlyLimit > 0 &&
-                    Date().timeIntervalSince(lastForegroundRequest) >= 60 {
-                    lastForegroundRequest = Date()
-                    runNow()
-                }
+                requestForegroundWork()
                 return
             }
             await disable()
@@ -144,13 +139,10 @@ final class Contribution {
             notify("Aportación activada en este dispositivo.")
             schedule()
             await refreshStats()
-            // The button is explicit consent. Start at most one bounded task when
-            // power constraints permit, instead of waiting for an iOS background slot.
-            if powerPermits && hourlyLimit > 0 {
-                Task { @MainActor in
-                    lastForegroundRequest = Date()
-                    runNow()
-                }
+            // After the configuration transaction releases its busy flag,
+            // the active scene will request bounded work under the same policy.
+            Task { @MainActor in
+                requestForegroundWork()
             }
         } catch {
             notify(error.localizedDescription)
@@ -217,6 +209,35 @@ final class Contribution {
                     "busy":false, "working":false, "message":error.localizedDescription]
         }
     }
+    // Shared by automatic foreground polling and the explicit action.
+    // The server continues to enforce the user's hourly work limit.
+    static func foregroundDue(now: Date, last: Date, active: Bool,
+                              permitted: Bool, limit: Int, busy: Bool) -> Bool {
+        active && permitted && limit > 0 && !busy &&
+            now.timeIntervalSince(last) >= 60
+    }
+
+    private func requestForegroundWork() {
+        let active = (try? DeviceVault.read())?.phase == .active
+        let now = Date()
+        guard Self.foregroundDue(now: now, last: lastForegroundRequest,
+                                 active: active, permitted: powerPermits,
+                                 limit: hourlyLimit, busy: working || configuring) else { return }
+        lastForegroundRequest = now
+        runNow()
+    }
+
+    func foregroundTick() async {
+        guard !Task.isCancelled, !configuring,
+              let item = try? DeviceVault.read(), item.phase == .active else { return }
+        // Never start public work after the scene has resigned or while the
+        // device is too hot, on battery, or the user's limit is zero.
+        guard UIApplication.shared.applicationState == .active else { return }
+        await refreshStats()
+        guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+        requestForegroundWork()
+    }
+
     func runFromPortal() {
         guard let item = try? DeviceVault.read(), item.phase == .active,
               powerPermits, hourlyLimit > 0 else {
@@ -228,8 +249,7 @@ final class Contribution {
             notify("Ya se ha solicitado una tarea recientemente.")
             return
         }
-        lastForegroundRequest = Date()
-        runNow()
+        requestForegroundWork()
     }
 
     static func numericProfile() -> [String: Any] {
