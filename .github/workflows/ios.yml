@@ -11,7 +11,7 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -26,13 +26,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/llama.zip" https://github.com/ggml-org/llama.cpp/releases/download/b12986/llama-b12986-xcframework.zip
-          echo "e985a75ec329c1c3f75ed00396f8f680e9526863c62cc7d9eb6ad7b5b7fbd01b  $RUNNER_TEMP/llama.zip" | shasum -a 256 -c
-          mkdir -p "$RUNNER_TEMP/llama" ios/Vendor
-          ditto -x -k "$RUNNER_TEMP/llama.zip" "$RUNNER_TEMP/llama"
-          framework="$(find "$RUNNER_TEMP/llama" -type d -name llama.xcframework -print -quit)"
-          test -n "$framework"
-          ditto "$framework" ios/Vendor/llama.xcframework
+          mkdir -p ios/Vendor
+          git init "$RUNNER_TEMP/llama-source"
+          git -C "$RUNNER_TEMP/llama-source" remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C "$RUNNER_TEMP/llama-source" fetch --depth=1 origin 78ab1ed222410777bc1431254de47f2fae04428f
+          git -C "$RUNNER_TEMP/llama-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/llama-source" rev-parse HEAD)" = 78ab1ed222410777bc1431254de47f2fae04428f
+          (cd "$RUNNER_TEMP/llama-source" && bash ./build-xcframework.sh ios-sim ios-device)
+          ditto "$RUNNER_TEMP/llama-source/build-apple/llama.xcframework" ios/Vendor/llama.xcframework
+          python3 - <<'PY'
+          import plistlib
+          with open("ios/Vendor/llama.xcframework/Info.plist", "rb") as f:
+              libraries = plistlib.load(f)["AvailableLibraries"]
+          for variant in ("simulator", None):
+              assert any(l["SupportedPlatform"] == "ios"
+                         and l.get("SupportedPlatformVariant") == variant
+                         and "arm64" in l["SupportedArchitectures"]
+                         for l in libraries), f"Missing iOS arm64 slice: {variant}"
+          print("Verified iPhone and iOS Simulator arm64 libraries")
+          PY
           curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' -o ios/Tests/fixture.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf
           test "$(wc -c < ios/Tests/fixture.gguf | tr -d ' ')" = 491400032
           echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  ios/Tests/fixture.gguf" | shasum -a 256 -c
