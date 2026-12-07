@@ -2,6 +2,12 @@ import XCTest
 @testable import Qunbit
 
 final class PortalTests: XCTestCase {
+    func testActualQwenFixture() async throws {
+        let file = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"fixture",withExtension:"gguf"))
+        let answer = try await LocalQwen.shared.testFixture(file)
+        XCTAssertTrue(["UP","DOWN","FLAT"].contains(answer))
+    }
+
     @MainActor func testForegroundWorkRequiresConsentPowerAndCooldown() {
         let now = Date(timeIntervalSince1970: 1000)
         let old = now.addingTimeInterval(-60)

@@ -69,15 +69,25 @@
             isa = PBXBuildFile;
             fileRef = B81E8F8CAAA04069BFA00101;
         };
+        B83E8F8CAAA04069BFA00101 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LocalQwen.swift"; sourceTree = "<group>"; };
+        B83E8F8CAAA04069BFA00103 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "QwenRunner.c"; sourceTree = "<group>"; };
+        B83E8F8CAAA04069BFA00105 = { isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "../Vendor/llama.xcframework"; sourceTree = "<group>"; };
+        B83E8F8CAAA04069BFA00109 = { isa = PBXFileReference; lastKnownFileType = file; path = "fixture.gguf"; sourceTree = "<group>"; };
+        B83E8F8CAAA04069BFA00102 = { isa = PBXBuildFile; fileRef = B83E8F8CAAA04069BFA00101; };
+        B83E8F8CAAA04069BFA00104 = { isa = PBXBuildFile; fileRef = B83E8F8CAAA04069BFA00103; };
+        B83E8F8CAAA04069BFA00106 = { isa = PBXBuildFile; fileRef = B83E8F8CAAA04069BFA00105; };
+        B83E8F8CAAA04069BFA00110 = { isa = PBXBuildFile; fileRef = B83E8F8CAAA04069BFA00109; };
+        B83E8F8CAAA04069BFA00107 = { isa = PBXBuildFile; fileRef = B83E8F8CAAA04069BFA00105; settings = { ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+        B83E8F8CAAA04069BFA00108 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = (B83E8F8CAAA04069BFA00107, ); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0; };
         A5660BF89DD2D657048780AB = {
             isa = PBXGroup;
-            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, B81E8F8CAAA04069BFA00101, );
+            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, B81E8F8CAAA04069BFA00101, B83E8F8CAAA04069BFA00101, B83E8F8CAAA04069BFA00103, B83E8F8CAAA04069BFA00105, );
             path = Qunbit;
             sourceTree = "<group>";
         };
         3A1926085471FC5F24CD7859 = {
             isa = PBXGroup;
-            children = ( 512C70B84E8DE38A34FE8580, );
+            children = ( 512C70B84E8DE38A34FE8580, B83E8F8CAAA04069BFA00109, );
             path = Tests;
             sourceTree = "<group>";
         };
@@ -129,13 +139,13 @@
         03915F84ABEA804E325BA00E = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = ( 107070B3B9AC3E7E0C589DC4, 12E6C15FA6878FE893742A01, CEDEC16933F1417C6729923F, 322BBE142B21411BA96D3AEE, C1728B1DCEBA8C6BD32281A4, );
+            files = ( 107070B3B9AC3E7E0C589DC4, 12E6C15FA6878FE893742A01, CEDEC16933F1417C6729923F, 322BBE142B21411BA96D3AEE, C1728B1DCEBA8C6BD32281A4, B83E8F8CAAA04069BFA00102, B83E8F8CAAA04069BFA00104, );
             runOnlyForDeploymentPostprocessing = 0;
         };
         79B6C3B2BEB75282F0F4E14C = {
             isa = PBXFrameworksBuildPhase;
             buildActionMask = 2147483647;
-            files = ();
+            files = (B83E8F8CAAA04069BFA00106, );
             runOnlyForDeploymentPostprocessing = 0;
         };
         FC1C36FF903EE32A1FCE19AF = {
@@ -167,7 +177,7 @@
         6D7F2AB22D08D5665DB11D24 = {
             isa = PBXResourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = ();
+            files = (B83E8F8CAAA04069BFA00110, );
             runOnlyForDeploymentPostprocessing = 0;
         };
         0EA9EA0A0633EB7A283CC58E = {
@@ -185,7 +195,7 @@
         F4644D708E464213796C31C6 = {
             isa = PBXNativeTarget;
             buildConfigurationList = 0F11A51F5080B0D27DA89E43;
-            buildPhases = ( 03915F84ABEA804E325BA00E, 79B6C3B2BEB75282F0F4E14C, F06B5424241D751C1483773C, );
+            buildPhases = ( 03915F84ABEA804E325BA00E, 79B6C3B2BEB75282F0F4E14C, F06B5424241D751C1483773C, B83E8F8CAAA04069BFA00108, );
             buildRules = ();
             dependencies = ();
             name = Qunbit;
@@ -251,7 +261,7 @@
                 PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = "Qunbit/Info.plist";
-                CURRENT_PROJECT_VERSION = 82;
+                CURRENT_PROJECT_VERSION = 83;
                 MARKETING_VERSION = 2.0.0;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";
@@ -272,7 +282,7 @@
                 PRODUCT_BUNDLE_IDENTIFIER = ch.qunbit.terminal;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = "Qunbit/Info.plist";
-                CURRENT_PROJECT_VERSION = 82;
+                CURRENT_PROJECT_VERSION = 83;
                 MARKETING_VERSION = 2.0.0;
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 SWIFT_OBJC_BRIDGING_HEADER = "Qunbit/ReturnSummary.h";

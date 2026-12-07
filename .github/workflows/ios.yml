@@ -22,6 +22,20 @@ jobs:
           "$RUNNER_TEMP/return-test"
       - name: Check shared portal bridge contract
         run: node --test ios/Tests/shared_portal_test.cjs
+      - name: Prepare pinned llama.cpp and test-only model
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/llama.zip" https://github.com/ggml-org/llama.cpp/releases/download/b12986/llama-b12986-xcframework.zip
+          echo "e985a75ec329c1c3f75ed00396f8f680e9526863c62cc7d9eb6ad7b5b7fbd01b  $RUNNER_TEMP/llama.zip" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/llama" ios/Vendor
+          ditto -x -k "$RUNNER_TEMP/llama.zip" "$RUNNER_TEMP/llama"
+          framework="$(find "$RUNNER_TEMP/llama" -type d -name llama.xcframework -print -quit)"
+          test -n "$framework"
+          ditto "$framework" ios/Vendor/llama.xcframework
+          curl --fail --location --retry 2 --proto '=https' --proto-redir '=https' -o ios/Tests/fixture.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf
+          test "$(wc -c < ios/Tests/fixture.gguf | tr -d ' ')" = 491400032
+          echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  ios/Tests/fixture.gguf" | shasum -a 256 -c
       - name: Build, run tests and launch on an iPhone simulator
         shell: bash
         run: |
@@ -59,19 +73,21 @@ jobs:
             CODE_SIGNING_REQUIRED=NO build
           app="$RUNNER_TEMP/QunbitDevice/Build/Products/Release-iphoneos/Qunbit.app"
           test -f "$app/Qunbit"
+          test -f "$app/Frameworks/llama.framework/llama"
+          test -z "$(find "$app" -name '*.gguf' -print -quit)"
           test "$(xcrun lipo -archs "$app/Qunbit")" = arm64
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 82
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 83
           mkdir -p "$RUNNER_TEMP/ios-output/Payload"
           ditto "$app" "$RUNNER_TEMP/ios-output/Payload/Qunbit.app"
-          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build82-unsigned.ipa Payload)
-          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build82-unsigned.ipa > SHA256SUMS.txt)
+          (cd "$RUNNER_TEMP/ios-output" && zip -q -r -y Qunbit-ios-build83-unsigned.ipa Payload)
+          (cd "$RUNNER_TEMP/ios-output" && shasum -a 256 Qunbit-ios-build83-unsigned.ipa > SHA256SUMS.txt)
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ios-output/SOURCE_COMMIT.txt"
       - name: Retain verified unsigned iOS package
         uses: actions/upload-artifact@v4
         with:
-          name: Qunbit-iOS-build82-unsigned
+          name: Qunbit-iOS-build83-unsigned
           path: |
-            ${{ runner.temp }}/ios-output/Qunbit-ios-build82-unsigned.ipa
+            ${{ runner.temp }}/ios-output/Qunbit-ios-build83-unsigned.ipa
             ${{ runner.temp }}/ios-output/SHA256SUMS.txt
             ${{ runner.temp }}/ios-output/SOURCE_COMMIT.txt
           if-no-files-found: error

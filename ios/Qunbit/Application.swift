@@ -64,7 +64,7 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     static let ink = UIColor(red: 18.0/255, green: 37.0/255, blue: 30.0/255, alpha: 1)
     private let web: WKWebView = {
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "QunbitIOS/82"
+        config.applicationNameForUserAgent = "QunbitIOS/83"
         config.websiteDataStore = .default()
         // The helper sees the shared DOM in an isolated content world; ordinary
         // portal scripts never gain access to the installation credential.

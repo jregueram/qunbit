@@ -73,3 +73,6 @@ por instalación. El segundo plano continúa dependiendo de iOS, no se promete
 una frecuencia constante. No se afirma que exista inferencia Qwen local ni
 rendimiento medido sin recibos aceptados. La prueba física debe acreditar una
 tarea numérica aceptada tras el alta. No contiene claves de firma.
+
+## Build 83 (candidato)
+Integra llama.cpp b12986 nativo y el mismo GGUF verificado de Android. Descarga opcional del modelo por Wi-Fi, sin incluirlo en el IPA. CPU, contexto 2048, reserva 64, salida 8, gramática UP/FLAT/DOWN. No se anuncia un modelo antes de una inferencia satisfactoria. CI debe ejecutar la prueba GGUF real y generar un IPA ARM64 que incluya el framework. Requiere el servidor que admita el identificador de runtime iOS. Los pronósticos siguen siendo evidencia pública, no órdenes privadas ni beneficio demostrado.

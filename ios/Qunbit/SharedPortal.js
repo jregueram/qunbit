@@ -21,6 +21,9 @@
     if (!valid()) return;
     state = value;
     const mode = value.mode;
+    $("allow-model").disabled = mode !== "on" || value.modelPreparing === true;
+    const modelStatus=$("ios-model-state");
+    if(modelStatus) modelStatus.textContent=value.modelReady?"Qwen validado · contexto 2.048 tokens":value.modelPreparing?"Preparando modelo local…":value.model?"Modelo pendiente de validar":"Modelo local desactivado";
     $("enable").hidden = mode !== "off";
     $("disable").hidden = !["on","pending","revoke"].includes(mode);
     $("enable").disabled = busy || value.busy;
@@ -71,7 +74,9 @@
     $("compute-thanks").hidden = false;
     $("allow-model").checked = false;
     $("allow-model").disabled = true;
-    $("model-choice").append(document.createTextNode(" · No disponible aún en iOS."));
+    const modelStatus=document.createElement("p");modelStatus.id="ios-model-state";
+    $("limits").append(modelStatus);
+    $("model-choice").append(document.createTextNode(" · Qwen2.5, 491 MB por Wi-Fi, opcional."));
     $("conditions").textContent = "Deja el móvil cargando y conectado a Wi-Fi. Qunbit aprovecha los momentos disponibles cuando iOS permite ejecutar tareas.";
     $("enable").onclick = e => { if (e.isTrusted) perform("enable"); };
     $("disable").onclick = e => { if (e.isTrusted) perform("disable"); };
@@ -80,7 +85,7 @@
       if (!e.isTrusted) return;
       const n = $("hourly").valueAsNumber;
       if (!Number.isInteger(n) || n < 0 || n > 60) { $("status").textContent = "Elige un límite entre 0 y 60."; return; }
-      perform("limits", {hourly:n}, "Límites guardados para las próximas tareas.");
+      perform("limits", {hourly:n,model:$("allow-model").checked === true});
     };
     const manual = document.createElement("button");
     manual.id = "ios-run-task"; manual.type = "button"; manual.className = "quiet";
@@ -92,6 +97,7 @@
     try {
       const value = await call("status");
       $("hourly").value = String(value.hourly);
+      $("allow-model").checked = value.model === true;
       paint(value);
       await perform("refresh");
     } catch {

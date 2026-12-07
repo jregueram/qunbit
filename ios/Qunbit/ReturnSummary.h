@@ -10,3 +10,6 @@ typedef struct {
 
 bool QunbitSummarize(const int32_t *values, size_t count, QunbitSummary *out);
 #endif
+
+/* Native model runner: zero means an actual constrained inference succeeded. */
+int QunbitDirection(const char *path, const char *prompt, double seconds, int32_t batch_threads, char *output, size_t output_size, int32_t *input_tokens);

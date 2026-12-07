@@ -16,7 +16,7 @@ function fixture(hash="", pathname="/aportacion.html", hostname="qunbit-relay.on
     createElement:()=>({hidden:false,disabled:false,textContent:""})};
   const state = {mode:"off",hourly:4,model:false,working:false,busy:false};
   const channel = {async postMessage(req){calls.push(req);if(req.action==="enable")state.mode="on";if(req.action==="disable")state.mode="off";
-    if(req.action==="limits")state.hourly=req.hourly;
+    if(req.action==="limits"){state.hourly=req.hourly;state.model=req.model;}
     return {...state};}};
   const ctx = {document:doc,location:{protocol:"https:",hostname,port:"",pathname,search:"",hash},
     window:{webkit:{messageHandlers:{qunbitCompute:channel}},addEventListener(){}},
@@ -35,8 +35,8 @@ test("shared compute page uses native worker, never silently enrolls",async()=>{
  x.el("enable").onclick({isTrusted:true});await flush();
  assert.equal(x.state.mode,"on");
  assert.equal(x.el("disable").hidden,false);
- x.el("hourly").valueAsNumber=8;x.el("save-limits").onclick({isTrusted:true});await flush();
- assert.equal(x.state.hourly,8);
+ x.el("hourly").valueAsNumber=8;x.el("allow-model").checked=true;x.el("save-limits").onclick({isTrusted:true});await flush();
+ assert.equal(x.state.hourly,8);assert.equal(x.state.model,true);
  x.el("disable").onclick({isTrusted:true});await flush();
  assert.equal(x.state.mode,"off");
 });

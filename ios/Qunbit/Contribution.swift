@@ -16,7 +16,7 @@ struct ContributionStats: Codable {
     let global_total: Count
 }
 private struct Job: Decodable {
-    struct Payload: Decodable { let returns_bp: [Int32] }
+    struct Payload: Decodable { let returns_bp: [Int32]?; let prompt: String? }
     let kind: String
     let id, token: String
     let expires: Double
@@ -27,9 +27,9 @@ private struct Job: Decodable {
         func hex(_ value: String, _ length: Int) -> Bool {
             value.utf8.count == length && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
-        guard kind == "public_return_summary_v1", hex(id, 32), hex(token, 64) else { throw ClientError.response }
+        guard kind == "public_return_summary_v1", hex(id, 32), hex(token, 64), let returns = payload.returns_bp else { throw ClientError.response }
         var result = QunbitSummary()
-        guard payload.returns_bp.withUnsafeBufferPointer({ QunbitSummarize($0.baseAddress, $0.count, &result) }) else {
+        guard returns.withUnsafeBufferPointer({ QunbitSummarize($0.baseAddress, $0.count, &result) }) else {
             throw ClientError.response
         }
         return ["count": result.count, "minimum_bp": result.minimum_bp, "maximum_bp": result.maximum_bp,
@@ -44,6 +44,59 @@ final class Contribution {
     private(set) var stats: ContributionStats?
     private(set) var statsUnavailable = false
     private var readingStats = false
+    private var modelReady = false
+    private var modelPreparing = false
+    private var modelSample: [String:Int] = [:]
+    private var lastModelAttempt = Date.distantPast
+    private var modelAllowed: Bool {
+        get { UserDefaults.standard.bool(forKey:"publicQwenAllowed") }
+        set { UserDefaults.standard.set(newValue,forKey:"publicQwenAllowed") }
+    }
+
+    func setModelPermission(_ value: Bool) async {
+        guard let item = try? DeviceVault.read(), item.phase == .active else { return }
+        if !value {
+            modelAllowed = false; modelReady = false
+            work?.cancel()
+            notify("Modelo local desactivado; cálculo numérico disponible.")
+            return
+        }
+        modelAllowed = true
+        guard powerPermits else { notify("Conecta el dispositivo a la corriente para preparar el modelo."); return }
+        await prepareModel(download:true)
+    }
+    private func prepareModel(download: Bool) async {
+        guard modelAllowed, !modelPreparing, !modelReady, powerPermits else { return }
+        modelPreparing = true
+        lastModelAttempt = Date()
+        defer { modelPreparing = false; notify() }
+        let captured = generation
+        notify(download ? "Preparando Qwen local (491 MB si aún no está instalado) por Wi-Fi…" : "Validando modelo local…")
+        do {
+            let (tokens,ms) = try await LocalQwen.shared.prepare(download:download)
+            guard captured == generation, modelAllowed, !Task.isCancelled else { return }
+            modelSample = ["sample_input_tokens":tokens,"sample_elapsed_ms":ms,
+                           "sample_at":Int(Date().timeIntervalSince1970)]
+            modelReady = true
+            notify("Qwen local validado. Se anunciará al solicitar una tarea.")
+        } catch {
+            modelReady = false
+            if captured == generation { notify("Modelo local sin validar. Los cálculos numéricos siguen disponibles.") }
+        }
+    }
+    private func advertisedProfile() -> [String:Any] {
+        guard modelAllowed, modelReady else { return Self.numericProfile() }
+        var profile = Self.numericProfile()
+        profile["runtime_id"] = "llama.cpp-b12986-ios-arm64"
+        profile["model_id"] = "Qwen2.5-0.5B-Instruct-Q4_K_M"
+        profile["model_sha256"] = LocalQwen.digest
+        profile["context_tokens"] = 2048
+        profile["max_output_tokens"] = 8
+        profile["safety_tokens"] = 64
+        profile["counting_mode"] = "gguf-exact"
+        profile["telemetry"] = modelSample
+        return profile
+    }
 
     func refreshStats() async {
         guard !readingStats else { return }
@@ -154,6 +207,7 @@ final class Contribution {
         configuring = true
         defer { configuring = false; notify() }
         generation += 1
+        modelAllowed = false; modelReady = false
         stats = nil; statsUnavailable = false
         work?.cancel()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Portal.taskID)
@@ -193,7 +247,7 @@ final class Contribution {
             case nil: mode = "off"
             }
             var value: [String: Any] = [
-                "mode": mode, "hourly": hourlyLimit, "model": false,
+                "mode": mode, "hourly": hourlyLimit, "model": modelAllowed, "modelReady": modelReady, "modelPreparing": modelPreparing,
                 "busy": configuring, "working": working, "message": message,
                 "statsUnavailable": statsUnavailable
             ]
@@ -271,12 +325,26 @@ final class Contribution {
         }
         try check()
         guard hourlyLimit > 0 else { return }
+        if modelAllowed && !modelReady && !modelPreparing && Date().timeIntervalSince(lastModelAttempt) >= 300 {
+            await prepareModel(download:false)
+        }
+        try check()
+        let profile = advertisedProfile()
         let claim = try await ContributionAPI.post("claim", ["credential": item.credential,
-            "limits": ["hourly": hourlyLimit, "model": false] as [String:Any],
-            "capacity": Self.numericProfile()], as: Claim.self)
+            "limits": ["hourly": hourlyLimit, "model": modelAllowed && modelReady] as [String:Any],
+            "capacity": profile], as: Claim.self)
         try check()
         guard let job = claim.job else { notify("La plataforma no tiene tareas disponibles ahora."); return }
-        let result = try job.summary(now: Date())
+        let result: [String:Any]
+        if job.kind == "public_direction_5m_v1" {
+            guard modelAllowed, modelReady, let prompt = job.payload.prompt,
+                  job.id.utf8.count == 32, job.token.utf8.count == 64 else { throw ClientError.response }
+            let answer = try await LocalQwen.shared.direction(prompt,expires:job.expires)
+            guard modelAllowed else { throw CancellationError() }
+            result = ["direction":answer]
+        } else {
+            result = try job.summary(now:Date())
+        }
         try check()
         guard Date().timeIntervalSince1970 < job.expires else { throw ClientError.expired }
         let receipt = try await ContributionAPI.post("complete", [
@@ -350,11 +418,12 @@ final class VolunteerPortalBridge: NSObject, WKScriptMessageHandlerWithReply {
             case "run":
                 worker.runFromPortal()
             case "limits":
-                guard let hourly = request["hourly"] as? Int, (0...60).contains(hourly) else {
+                guard let hourly = request["hourly"] as? Int, (0...60).contains(hourly), let model = request["model"] as? Bool else {
                     replyHandler(nil, "Límite fuera de rango.")
                     return
                 }
                 worker.hourlyLimit = hourly
+                await worker.setModelPermission(model)
             default:
                 replyHandler(nil, "Acción no permitida.")
                 return
