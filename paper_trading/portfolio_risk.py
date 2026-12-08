@@ -62,12 +62,14 @@ class Session:
             (self.day, self.opening_equity, self.opening_capital, self.high, self.stopped_at))
 
     def gate(self, side, projected, cash_after, *, autonomous=False):
-        if autonomous or side != "buy":
-            return None
+        if side != "buy":
+            return None  # Reductions remain possible even after a stop.
         if self.stopped_at is not None:
             return "session_loss_stop"
         if self.adjusted(projected) * 100 <= self.high * (100 - SESSION_DRAWDOWN_PERCENT):
             return "session_loss_projected"
+        if autonomous:
+            return None  # Retain autonomous sizing, not a bypass of loss stops.
         if (projected - cash_after) * 100 > projected * MAX_EXPOSURE_PERCENT:
             return "portfolio_exposure_limit"
         return None
