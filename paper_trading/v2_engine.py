@@ -914,13 +914,14 @@ class Engine:
             return "emergency_stop"
         if regime and (not regime["allow"] or asset_room == 0 or basket_room == 0):
             return "weekly_regime_protection"
-        if self.autonomous_paper:
-            return "insufficient_cash" if side == "buy" and cash <= 0 else None
         if side == "buy":
             if reason := loss_limit(equity,account["peak"],account["day_open"]):
                 return reason
             if account["risk_session"].stopped_at is not None:
                 return "session_loss_stop"
+            if self.autonomous_paper:
+                # Preserve autonomous capital allocation without defeating hard stops.
+                return "insufficient_cash" if cash <= 0 else None
             if portfolio_risk.spendable_cash(equity,cash) == 0:
                 return "portfolio_exposure_limit"
         return None

@@ -12,10 +12,14 @@ def simulate(prices, start, windows, capital, commission=0.25, friction_bps=4.0)
     if (
         not math.isfinite(capital)
         or capital <= 0
+        or not math.isfinite(commission)
         or commission < 0
+        or not math.isfinite(friction_bps)
         or not 0 <= friction_bps < 10000
     ):
         raise ValueError("Parámetros de coste o capital inválidos")
+    if any(not math.isfinite(p) or p <= 0 for p in prices):
+        raise ValueError("Serie de precios inválida")
     cash, units, peak = capital, 0.0, capital
     costs, traded, drawdown = 0.0, 0.0, 0.0
     fills, equity = 0, [capital]
