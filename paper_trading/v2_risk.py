@@ -44,7 +44,8 @@ def veto(
     if gross + fee > cash:
         return "insufficient_cash"
     if autonomous:
-        return None
+        # Autonomous sizing may use more cash, but it never bypasses hard loss stops.
+        return loss_limit(projected, peak, day_open)
     if gross + fee > equity * 15 // 100:
         return "order_size_limit"
     if exposure > projected * 25 // 100:
