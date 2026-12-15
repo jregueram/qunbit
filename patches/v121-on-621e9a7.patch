@@ -1,0 +1,322 @@
+diff --git a/android/AndroidManifest.xml b/android/AndroidManifest.xml
+index 959f7ba..abb241a 100644
+--- a/android/AndroidManifest.xml
++++ b/android/AndroidManifest.xml
+@@ -1,4 +1,4 @@
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.terminal" android:versionCode="120" android:versionName="2.0.0-beta.69">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ch.investai.terminal" android:versionCode="121" android:versionName="2.0.0-beta.70">
+     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+     <uses-permission android:name="android.permission.INTERNET"/>
+diff --git a/backend/server.py b/backend/server.py
+index 958f04e..10291c1 100644
+--- a/backend/server.py
++++ b/backend/server.py
+@@ -26,7 +26,7 @@ from backend import belenos_decisions
+ from backend.community import Community, POST_BYTES
+ from agents.registry import Registry
+ 
+-AI_ENGINE_VERSION = "2026.12.15.9"
++AI_ENGINE_VERSION = "2026.12.15.10"
+ DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
+ ASSETS = {".html", ".css", ".js", ".svg", ".png", ".woff2", ".ico"}
+ 
+@@ -195,7 +195,7 @@ class Application:
+             return self.json(
+                 {
+                     "version": "1.1.0-beta.1",  # wire compatibility with deployed desktop clients
+-                    "release_version": "2.0.0-beta.69",
++                    "release_version": "2.0.0-beta.70",
+                     "ai_engine_version": AI_ENGINE_VERSION,
+                     "verified_android_release": verified_android_release(self.engine.directory),
+                     "allocation_profile": "autonomous_paper" if getattr(self.engine, "autonomous_paper", False) else "legacy_paper",
+diff --git a/paper_trading/kraken_snapshot97.py b/paper_trading/kraken_snapshot97.py
+index ab9d849..dd89417 100644
+--- a/paper_trading/kraken_snapshot97.py
++++ b/paper_trading/kraken_snapshot97.py
+@@ -93,7 +93,28 @@ def verify_terms(proof,identity,book,parts,side,now):
+         require(D(item["price"]) in available and available[D(item["price"])]==D(item["available"])
+                 and item["observed"]==at,"snapshot_part_mismatch")
+ 
++_backoff={}
++
++
+ def fetch_snapshot(row,*,clock=time.time):
++    # One verified snapshot per connection. Never sleep on the order thread.
++    key=row.get("market_key")
++    with _lock:
++        failures,until=_backoff.get(key,(0,0))
++        require(time.monotonic()>=until,"snapshot_rate_limit")
++    try:
++        book=_snapshot(row,clock=clock)
++    except NativeInputError as exc:
++        if exc.reason in ("snapshot_unavailable","snapshot_subscription","snapshot_checksum"):
++            with _lock:
++                _backoff[key]=(min(5,failures+1),time.monotonic()+min(30,2**failures))
++        raise
++    with _lock:
++        _backoff.pop(key,None)
++    return book
++
++
++def _snapshot(row,*,clock):
+     require(row.get("venue")=="kraken" and row.get("market_key")=="kraken:"+row.get("market_id","")
+             and row.get("manual_available") is True and row.get("quote") in ("USD","USDT"),"snapshot_catalog")
+     from paper_trading.native_l2_depth88 import fresh
+diff --git a/paper_trading/native_epoch_execution.py b/paper_trading/native_epoch_execution.py
+index d141251..6e5ac95 100644
+--- a/paper_trading/native_epoch_execution.py
++++ b/paper_trading/native_epoch_execution.py
+@@ -329,9 +329,9 @@ class NativeEpochExecutor:
+         require(isinstance(request_id,str) and re.fullmatch(r"[A-Za-z0-9_-]{8,100}",request_id),"invalid_request")
+         self.observe_expired()
+         with self.transaction() as db:
+-            old=db.execute("SELECT ticket_id,receipt FROM native_order_fills WHERE request_id=?",(request_id,)).fetchone()
++            old=db.execute("SELECT ticket_id,receipt,digest FROM native_order_fills WHERE request_id=?",(request_id,)).fetchone()
+             if old:
+-                receipt=json.loads(old[1])
++                receipt=lifecycle.verified_ack(old,request_id,ticket,self.epoch(db)[0])
+                 require(old[0]==ticket and (receipt.get("origin","automatic")=="manual")==manual_owner,"request_conflict")
+                 return receipt
+             row=db.execute("SELECT digest,payload,expires,used FROM native_order_tickets WHERE id=?",(ticket,)).fetchone()
+diff --git a/paper_trading/native_execution_depth.py b/paper_trading/native_execution_depth.py
+index 62da987..9094eba 100644
+--- a/paper_trading/native_execution_depth.py
++++ b/paper_trading/native_execution_depth.py
+@@ -52,7 +52,12 @@ def revalidate(q,depth,parts,now):
+ 
+ def reserve(db,fill,parts):
+     for p in parts:
+-        spent=decimal(p["previous_spent"])+decimal(p["quantity"])
++        row=db.execute("SELECT spent,observed FROM native_depth_usage WHERE venue=? AND market=? AND side=? AND price=?",
++                       (fill.venue,fill.market,fill.side,p["price"])).fetchone()
++        prior=decimal(row[0]) if row else D(0)
++        require(prior==decimal(p["previous_spent"]) and (not row or row[1]<=p["observed"]),
++                "native_depth_consumed")
++        spent=prior+decimal(p["quantity"],positive=True)
+         require(spent<=decimal(p["available"]),"native_depth_consumed")
+         db.execute("""INSERT INTO native_depth_usage VALUES(?,?,?,?,?,?)
+             ON CONFLICT(venue,market,side,price) DO UPDATE SET spent=excluded.spent,observed=excluded.observed""",
+diff --git a/paper_trading/native_exit_study.py b/paper_trading/native_exit_study.py
+index cb44f96..0f4375d 100644
+--- a/paper_trading/native_exit_study.py
++++ b/paper_trading/native_exit_study.py
+@@ -22,7 +22,12 @@ def sample(db, epoch, plan, q, depth, held, policy, row, now, fx):
+     db.execute("""CREATE TABLE IF NOT EXISTS native_exit_study (
+         receipt TEXT PRIMARY KEY,market TEXT, basis_usd TEXT, peak_profit_usd TEXT,
+         last_profit_usd TEXT, checked REAL, triggered REAL, trigger_profit_usd TEXT)""")
+-    prior = db.execute("SELECT peak_profit_usd FROM native_exit_study WHERE receipt=?",receipt).fetchone()
++    prior = db.execute("SELECT peak_profit_usd,checked FROM native_exit_study WHERE receipt=?",receipt).fetchone()
++    if prior and now<=prior[1]:
++        if now==prior[1]:
++            from paper_trading.native_position_protection import proof
++            return proof(db,epoch,q.market,held,now)
++        return
+     peak = max(profit,D(prior[0])) if prior else profit
+     # Candidate only: arm at 2% net gain on the position and study the first
+     # positive executable exit after surrendering half the observed gain.
+@@ -40,22 +45,29 @@ def sample(db, epoch, plan, q, depth, held, policy, row, now, fx):
+         PRIMARY KEY(receipt,checked))""")
+     db.execute("INSERT OR IGNORE INTO native_exit_marks VALUES(?,?,?,?,?,?)",
+                (receipt[0],now,held,str(basis),str(profit),str(peak)))
+-    # Price both sale sizes independently at the recorded book. No reservation.
++    # Simulate both legs in sequence without retaining shadow reservations.
+     step=D(str(row["quantity_step"]))
+     qty=D(held)/SCALE
+     half=(qty/step//2)*step
+     values=[]
+-    for part in (half,qty-half):
+-        if part < D(str(row["min_quantity"])):
+-            values.append(None)
+-            continue
+-        try:
+-            leg,_=l2_terms(db,q,depth,"sell",part,now,policy,lot_step=step,
+-                           min_quantity=row["min_quantity"],min_notional=row["min_quote"])
+-            net=usd_liquidation_value(leg.gross-leg.fee,q.currency,now,fx)
+-            values.append(str(net-basis*part/qty))
+-        except NativeInputError:
+-            values.append(None)
++    from paper_trading.native_execution_depth import reserve
++    db.execute("SAVEPOINT exit_split")
++    try:
++        for part in (half,qty-half):
++            if part < D(str(row["min_quantity"])):
++                values.append(None)
++                continue
++            try:
++                leg,levels=l2_terms(db,q,depth,"sell",part,now,policy,lot_step=step,
++                               min_quantity=row["min_quantity"],min_notional=row["min_quote"])
++                reserve(db,leg,levels)
++                net=usd_liquidation_value(leg.gross-leg.fee,q.currency,now,fx)
++                values.append(str(net-basis*part/qty))
++            except NativeInputError:
++                values.append(None)
++    finally:
++        db.execute("ROLLBACK TO exit_split")
++        db.execute("RELEASE exit_split")
+     db.execute("""CREATE TABLE IF NOT EXISTS native_exit_split_marks(
+         receipt TEXT,checked REAL,first_usd TEXT,rest_usd TEXT,PRIMARY KEY(receipt,checked))""")
+     db.execute("INSERT OR IGNORE INTO native_exit_split_marks VALUES(?,?,?,?)",(receipt[0],now,*values))
+diff --git a/paper_trading/native_order_lifecycle.py b/paper_trading/native_order_lifecycle.py
+index f76654e..4c617d4 100644
+--- a/paper_trading/native_order_lifecycle.py
++++ b/paper_trading/native_order_lifecycle.py
+@@ -27,6 +27,42 @@ SCHEMA=(
+ def require(ok,reason):
+     if not ok: raise NativeInputError(reason)
+ 
++def reconcile_reports(events):
++    """Single order, immutable event ID, mode, quantity. Cumulative is a
++    watermark, never an increment. Mixed reports require sealed coverage."""
++    from decimal import Decimal, InvalidOperation
++    seen={}
++    for key,mode,raw in events:
++        if not isinstance(key,str) or not key or mode not in ("increment","cumulative"):
++            return None
++        try:
++            qty=Decimal(str(raw))
++        except InvalidOperation:
++            return None
++        if not qty.is_finite() or qty<0 or seen.setdefault(key,(mode,qty))!=(mode,qty):
++            return None
++    if not seen:
++        return None
++    sums=sum((q for mode,q in seen.values() if mode=="increment"),Decimal(0))
++    totals=[q for mode,q in seen.values() if mode=="cumulative"]
++    if totals and sums and max(totals)!=sums:
++        return None
++    return max(totals) if totals else sums
++
++
++def verified_ack(old,request,ticket,epoch):
++    require(old[0]==ticket,"request_conflict")
++    raw=json.loads(old[1])
++    require(old[0]==ticket and raw.get("ticket_id")==ticket and raw.get("request_id")==request
++            and raw.get("epoch_sha256")==epoch and fingerprint(raw)==old[2],"native_ack_mismatch")
++    parts=raw.get("depth_levels")
++    if parts:
++        from decimal import Decimal
++        qty=reconcile_reports((str(i),"increment",r["quantity"]) for i,r in enumerate(parts))
++        require(qty==Decimal(raw["fill"]["quantity"]),"native_ack_depth_mismatch")
++    return raw
++
++
+ def opened(db,ticket,digest,intent):
+     db.execute("INSERT INTO native_order_lifecycle(ticket_id,intent_sha,issued,quote_expires) VALUES(?,?,?,?)",
+                (ticket,digest,intent["issued"],intent["expires"]))
+diff --git a/paper_trading/universe_strategy.py b/paper_trading/universe_strategy.py
+index 33b3dca..510ef1d 100644
+--- a/paper_trading/universe_strategy.py
++++ b/paper_trading/universe_strategy.py
+@@ -340,19 +340,21 @@ class UniverseStrategy:
+             fetched = (self.fetch(row, self.clock, count=144)
+                        if getattr(self.engine, "autonomous_paper", False) and self.fetch is candles
+                        else self.fetch(row, self.clock))
+-            self.due[key] = now + (3 if now % 300 < 30 else 15)
++            # Keep the first causal close per venue/market/bar; activity must match it.
++            fetched=sorted((r for r in fetched if r[0]<=r[2]<=self.clock()),key=lambda r:r[2])
+             with closing(sqlite3.connect(self.path)) as db, db:
+                 db.executemany(
+                     "INSERT OR IGNORE INTO bars VALUES(?,?,?,?)",
+                     [(key, *r[:3]) for r in fetched],
+                 )
+-                db.executemany("INSERT OR IGNORE INTO bar_activity VALUES(?,?,?,?,?)",
+-                               [(key,*r[:3],int(r[3])) for r in fetched if len(r)==4 and r[3] is not None])
++                db.executemany("INSERT OR IGNORE INTO bar_activity SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bars WHERE market=? AND close_at=? AND close_price=?)",
++                               [(key,*r[:3],int(r[3]),key,r[0],r[1]) for r in fetched if len(r)==4 and r[3] is not None])
+                 db.execute(
+                     "DELETE FROM bars WHERE market=? AND close_at<?",
+                     (key, now - 7 * 86400),
+                 )
+                 db.execute("DELETE FROM bar_activity WHERE market=? AND close_at<?",(key,now-7*86400))
++            self.due[key] = now + (3 if now % 300 < 30 else 15)
+             if fetched and max(r[0] for r in fetched) == int(now // 300) * 300:
+                 self.due[key] = (int(now // 300) + 1) * 300 + 1
+         cutoff = self.clock()
+diff --git a/tests/test_integrity121.py b/tests/test_integrity121.py
+new file mode 100644
+index 0000000..969a220
+--- /dev/null
++++ b/tests/test_integrity121.py
+@@ -0,0 +1,55 @@
++import sqlite3
++from decimal import Decimal as D
++from contextlib import closing
++from types import SimpleNamespace
++import pytest
++import test_native_epoch_execution88 as fixtures
++from paper_trading.native_currency import NativeInputError
++from paper_trading.native_execution_depth import reserve
++from paper_trading.native_order_lifecycle import reconcile_reports
++
++
++def test_reports():
++    rows=[("a","cumulative",3),("b","cumulative",10)]
++    for events in [rows,rows*2,rows[::-1]]:
++        assert reconcile_reports(events)==10
++    assert reconcile_reports([("a","increment",3),("b","increment",7)])==10
++    assert reconcile_reports([(None,"increment",3)]) is None
++    assert reconcile_reports([("a","increment",3),("a","increment",4)]) is None
++
++
++class Replay(fixtures.NativeExecution):
++    def test_ack(self):
++        ticket=self.ticket()
++        first=self.execute(ticket)
++        self.e=fixtures.NativeEpochExecutor(self.path,clock=lambda:self.now,grant_reader=lambda _:None)
++        assert self.execute(ticket)==first
++        with closing(sqlite3.connect(self.path)) as db,db:
++            db.execute("update native_order_fills set digest='bad'")
++        with pytest.raises(NativeInputError):
++            self.execute(ticket)
++
++    def test_volume(self):
++        f=SimpleNamespace(venue="kraken",market="kraken:XUSD",side="buy")
++        with closing(sqlite3.connect(self.path)) as db,db:
++            def use(q,old,total,t):
++                reserve(db,f,[dict(price="1",previous_spent=str(old),quantity=str(q),
++                                   available=str(total),observed=t)])
++            use(46,0,46,1)
++            with pytest.raises(NativeInputError):
++                use(48,0,48,2)
++            use(2,46,48,2)
++            assert D(db.execute("select spent from native_depth_usage").fetchone()[0])==48
++
++def test_disconnect(monkeypatch):
++    from paper_trading import kraken_snapshot97 as ws
++    calls=[]
++    def offline(*a,**kw):
++        calls.append(1)
++        raise NativeInputError("snapshot_unavailable")
++    monkeypatch.setattr(ws,"_backoff",{})
++    monkeypatch.setattr(ws,"_snapshot",offline)
++    for reason in ["snapshot_unavailable","snapshot_rate_limit"]:
++        with pytest.raises(NativeInputError,match=reason):
++            ws.fetch_snapshot({"market_key":"kraken:test"})
++    assert len(calls)==1
+diff --git a/tests/test_native_exit_study.py b/tests/test_native_exit_study.py
+index 16117bd..ca07f95 100644
+--- a/tests/test_native_exit_study.py
++++ b/tests/test_native_exit_study.py
+@@ -3,8 +3,8 @@ from types import SimpleNamespace
+ import sqlite3
+ from paper_trading import native_exit_study as study
+ 
+-def test_net_peak_is_scoped_to_inventory_and_first_crossing(monkeypatch):
+-    db=sqlite3.connect(":memory:")
++def test_net_peak_is_scoped_to_inventory_and_first_crossing(monkeypatch,tmp_path):
++    db=sqlite3.connect(tmp_path/"study.db")
+     db.execute("create table native_order_fills(request_id,receipt)")
+     db.execute("""insert into native_order_fills values('first','{"epoch_sha256":"e","fill":{"market":"v:x"}}')""")
+     quote=SimpleNamespace(market="v:x",venue="v",currency="USD")
+@@ -14,6 +14,10 @@ def test_net_peak_is_scoped_to_inventory_and_first_crossing(monkeypatch):
+     def sample(t):
+         study.sample(db,"e",{},quote,None,100,None,dict(quantity_step=1,min_quantity=1,min_quote=1),t,None)
+     sample(1)
++    db.commit();db.close()
++    db=sqlite3.connect(tmp_path/"study.db")
++    fill.gross=D("200");sample(1);sample(.5)
++    assert db.execute("select peak_profit_usd,checked from native_exit_study").fetchone()==("10",1)
+     fill.gross=D("106");sample(2)
+     fill.gross=D("103");sample(3)
+     assert db.execute("select peak_profit_usd,triggered,trigger_profit_usd from native_exit_study").fetchone()==("10",2,"5")
