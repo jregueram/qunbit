@@ -444,7 +444,7 @@ class UniverseStrategy:
         activity = [r[3] for r in contiguous[-5:]]
         return (prices,activity) if include_activity else prices
 
-    def native_rows(self,authority,now,*,limit=8):
+    def native_rows(self,authority,now,*,limit=8,spare40=False):
         from paper_trading.native_currency import NativeInputError,decimal
         with authority.executor.transaction(write=False) as db:
             epoch,plan=authority.executor.epoch(db)
@@ -638,7 +638,16 @@ class UniverseStrategy:
             rows={k:rows[k] for k in dict.fromkeys([*held,*priority,*rows]) if k in rows}
             rows={k:dict(row,forward_deadline=True) if k in priority and row else row
                   for k,row in rows.items()}
-        return dict(list(rows.items())[:limit])
+        primary=dict(list(rows.items())[:limit])
+        if operational and owner_wallet and not held and limit==8:
+            from paper_trading.entry_search40 import extend
+            try:
+                return extend(self,catalog,now,primary,funded,protected,cash_short,
+                              spare40 is True and len(primary)==8,plan.get("fee_minima"))
+            except (ArithmeticError,TypeError,AttributeError,KeyError,ValueError):
+                # Failure of optional catalog routing must never block the primary batch.
+                return primary
+        return primary
 
     def native_rehearsal_cycle(self, authority, *, signal_cycle, news_fresh, execute=False, limit=8):
         """One bounded native cycle on the isolated account ledger."""
@@ -673,6 +682,10 @@ class UniverseStrategy:
                     results.append(fill)
                     interrupted="protective_exit"
                     break
+            if (row and row.get("search40") and
+                    (authority.clock()-now>8 or any(r.get("status")=="native_rehearsal_fill" for r in results))):
+                interrupted="optional_scan_deferred"
+                break
             visited.add(key)
             if not row or row.get("market_key")!=key or row.get("venue") not in SUPPORTED or row.get("quote") not in ("USD","USDT","EUR") or row.get("manual_available") is not True:
                 results.append(dict(market=key,status="native_catalog_unavailable"))
@@ -717,6 +730,11 @@ class UniverseStrategy:
                 else:
                     self.native_retry.pop(key,None)
                     self.native_last_evaluated[key]=now
+                if getattr(authority,"scope",None)=="owner":
+                    from paper_trading.entry_search40 import remember
+                    if "search40" in row:result["search40"]=row["search40"]
+                    if not hasattr(self,"route_queue40"):self.route_queue40={}
+                    remember(self.route_queue40,row,result,now)
                 if "discovery_ratio" in row:
                     result["discovery_ratio"]=row["discovery_ratio"]
                     if "previous_move_bps" in row:

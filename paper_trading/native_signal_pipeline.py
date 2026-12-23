@@ -382,6 +382,12 @@ def run_native_signal(authority,row,bars,depth,*,registry,signal_cycle,news_fres
         result["allocation_trace"]={"before":weight,"model_target":model_target,"effective_target":target,
                                     "committee_factor":factor,"explicit_full_exit":explicit_full_exit,
                                     "profit_protection":protect}
+        if (operational and authority.scope=="owner" and side=="buy" and not held
+                and usd139.crypto_entry(plan,q.venue) and q.currency in usd139.ENTRY_QUOTES):
+            from paper_trading.entry_cost40 import explain
+            chosen = result.get("selected")
+            result["allocation_trace"]["entry_cost40"] = explain(
+                terms, chosen["quantity"] if chosen else requested_qty, selected=bool(chosen))
         if side=="buy" and final.get("entry_calibration29"):
             result["allocation_trace"]["entry_calibration29"]=final["entry_calibration29"]
         if side=="buy" and result.get("selected"):

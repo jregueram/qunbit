@@ -296,9 +296,16 @@ class NativeOwnerRuntime:
                               age_s=clock()-min(q.book.bid_at,q.book.ask_at),
                               bid_at=stamp(q.book.bid_at),ask_at=stamp(q.book.ask_at),
                               currency=q.currency) for (_,m),q in marks.items()}
+            capacity40=8
             if getattr(self.authority,"operational",False):
+                from paper_trading.entry_search40 import headroom
                 strategy=self.engine.universe_strategy
-                rows=strategy.native_rows(self.authority,clock(),limit=8)
+                scan_at=clock()
+                spare=(self.authority.scope=="owner" and news.get("fresh") is True and
+                       headroom(s["last_cycle_ms"],scan_at-now,p["positions"],equity))
+                rows=strategy.native_rows(self.authority,scan_at,limit=8,**({"spare40":True} if spare else {}))
+                if spare and len(rows)==9:
+                    capacity40=9
                 # Reuse the exact committee input set, including due research
                 # markets and existing positions, during the execution cycle.
                 strategy.native_committee_rows=(str(cycle),rows)
@@ -403,7 +410,7 @@ class NativeOwnerRuntime:
                                 report.setdefault("research_errors",[]).append(type(exc).__name__)
                 return dict(cycle=cycle,status=status,report=report)
             report=self.engine.native_rehearsal_cycle(self.authority,signal_cycle=str(cycle),
-                        news_fresh=news.get("fresh") is True,execute=True)
+                        news_fresh=news.get("fresh") is True,execute=True,**({"limit":9} if capacity40==9 else {}))
             if getattr(self.authority,"operational",False):
                 report["forecast_prefetch"]=prefetch_status
                 if watch:
