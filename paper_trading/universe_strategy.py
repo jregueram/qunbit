@@ -735,6 +735,8 @@ class UniverseStrategy:
                     if "search40" in row:result["search40"]=row["search40"]
                     if not hasattr(self,"route_queue40"):self.route_queue40={}
                     remember(self.route_queue40,row,result,now)
+                    from paper_trading.early42 import watch as watch_next_bar
+                    watch_next_bar(self,row,result,now)
                 if "discovery_ratio" in row:
                     result["discovery_ratio"]=row["discovery_ratio"]
                     if "previous_move_bps" in row:

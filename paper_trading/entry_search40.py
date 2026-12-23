@@ -111,6 +111,11 @@ def extend(strategy,catalog,now,rows,funded,protected,cash_short,extra,minima=No
     skip=set(rows)|set(protected)
     peer=alternate(getattr(strategy,"route_queue40",{}),catalog,now,funded,skip,last,cooldown,cash_short,minima or {})
     if peer is None:
+        from paper_trading.early42 import leader, revisit
+        peer=revisit(strategy,catalog,now,funded,rows,skip,last,cooldown,cash_short)
+        if peer is None:
+            peer=leader(catalog,now,funded,rows,skip,last,cooldown,cash_short,minima or {})
+    if peer is None:
         if repeated:
             source=rows[repeated[0]]
         else:

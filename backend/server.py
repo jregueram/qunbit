@@ -26,7 +26,7 @@ from backend import belenos_decisions
 from backend.community import Community, POST_BYTES
 from agents.registry import Registry
 
-AI_ENGINE_VERSION = "2026.12.23.41"
+AI_ENGINE_VERSION = "2026.12.23.42"
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 ASSETS = {".html", ".css", ".js", ".svg", ".png", ".woff2", ".ico"}
 
