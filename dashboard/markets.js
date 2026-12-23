@@ -405,7 +405,7 @@ function marketDesk(api, currentState, syncWallet, compact = false) {
     function unitsHeld() {
       const state = currentState();
       let position = state.market_positions?.find(
-        (p) => p.market_key === r.market_key,
+        (p) => (p.market_key || p.market) === r.market_key,
       );
       if (
         !position &&
@@ -555,19 +555,20 @@ function marketDesk(api, currentState, syncWallet, compact = false) {
             "action",
           );
         confirm.type = "button";
+        const nativeMoney=(field)=>estimate.currency?format(estimate[field])+ " "+estimate.currency:format(estimate[field+"_chf"],francs);
         const line = node(
           "p",
           num(estimate.quantity) +
             " " +
             r.base +
             " · " +
-            format(estimate.price_chf, francs) +
+            nativeMoney("price") +
             " por unidad · importe " +
-            format(estimate.gross_chf, francs) +
+            nativeMoney("gross") +
             " · comisión " +
-            format(estimate.fee_chf, francs) +
+            nativeMoney("fee") +
             " · neto " +
-            format(estimate.net_chf, francs),
+            nativeMoney("net"),
         );
         result.append(
           line,

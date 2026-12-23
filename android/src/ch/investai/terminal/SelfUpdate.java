@@ -31,7 +31,7 @@ public final class SelfUpdate extends BroadcastReceiver {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         int previous = prefs.getInt("session", -1);
         if (previous >= 0 && installer.getSessionInfo(previous) != null) {
-            if (prefs.getInt("code", 0) == release.code) return !prefs.getBoolean("confirm", false);
+            if (prefs.getInt("code", 0) == release.code) return true;
             // A newer stable release supersedes the previous staging session.
             try { installer.abandonSession(previous); } catch (RuntimeException ignored) { return false; }
         }
@@ -112,6 +112,7 @@ public final class SelfUpdate extends BroadcastReceiver {
             confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             PendingIntent tap=PendingIntent.getActivity(context,CONFIRM,confirm,
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            notices.cancel(7310);
             notices.notify(CONFIRM,new Notification.Builder(context,UpdateJob.CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true)
                     .setContentTitle("Confirma la actualización de Qunbit")

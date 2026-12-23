@@ -17,6 +17,23 @@ APPROVED = ROOT / ".tools" / "approved-android.json"
 RECEIPT = ROOT / "data" / "qunbit-v02" / "verified-android-release.json"
 
 
+def bind_operational_root(hp):
+    """Run the new, committed publisher before replacing any working HP files."""
+    global ROOT, APPROVED, RECEIPT
+    from scripts import android_release
+    stage_root=Path(__file__).resolve().parents[1]
+    hp=Path(hp).resolve(strict=True)
+    approval=hp/".tools/approved-android.json"
+    if hp!=stage_root and (hp.parent!=stage_root.parent or Path(json.loads(approval.read_bytes())["source"]).resolve()!=stage_root):
+        raise ValueError("El HP operativo no ha aprobado este checkout vecino")
+    ROOT=release.ROOT=android_release.ROOT=hp
+    APPROVED=approval
+    RECEIPT=hp/"data/qunbit-v02/verified-android-release.json"
+    release.PROFILE=hp/".tools/qunbit-render"
+    release.RELAY=release.PROFILE/"source"
+    android_release.ANDROID=hp/".tools/android"
+
+
 def portal_entry(work, path):
     """Return the exact blob ID or None when adding a previously absent portal file."""
     row = release.git(work, "ls-tree", "HEAD", "--", path)
@@ -31,6 +48,9 @@ def portal_entry(work, path):
 
 def validate():
     plan = json.loads(APPROVED.read_bytes())
+    if plan.get("channel")=="tailnet":
+        from scripts.tailnet_release import verify_candidate
+        return verify_candidate(ROOT,plan)
     source = Path(plan["source"]).resolve(strict=True)
     revision = plan["revision"]
     if not re.fullmatch(r"[0-9a-f]{40}",revision) or release.git(source,"rev-parse","HEAD") != revision:
@@ -53,6 +73,20 @@ def validate():
 
 
 def publish():
+    from scripts.specialized_maintenance import specialized_operation
+    with specialized_operation(ROOT/"data/qunbit-v02/maintenance-coordination","publicacion-oficial") as gate:
+        if not gate.acquired:
+            raise RuntimeError("Publicación diferida: "+gate.reason)
+        plan=json.loads(APPROVED.read_bytes())
+        if plan.get("channel")=="tailnet":
+            from scripts.tailnet_release import publish as private_publish
+            result=private_publish(ROOT,plan)
+            print(json.dumps(result),flush=True)
+            return result
+        return _publish()
+
+
+def _publish():
     remote=urlsplit(release.git(release.RELAY,"remote","get-url","--push","origin"))
     if (remote.scheme,remote.hostname,remote.path.removesuffix(".git")) != ("https","github.com","/saiopilatestudio/qunbit-relay"):
         raise ValueError("Canal de distribución incorrecto")
@@ -64,6 +98,13 @@ def publish():
         try:
             previous=json.loads((work/DIRECTORY/"latest.json").read_bytes())
             gate=json.loads(APPROVED.read_bytes())
+            from scripts.release_transition import capture_before
+            capture_before(ROOT,meta)
+            if gate.get("previous_revision"):
+                from scripts.release_host import install_plan
+                install_plan(ROOT,source,gate["previous_revision"],revision,meta)
+                from scripts.release_bootstrap import arm
+                arm(ROOT,source,gate["previous_revision"],revision,meta)
             if previous != meta:
                 if previous != gate["previous"] or meta["versionCode"] <= previous["versionCode"]:
                     raise RuntimeError("El canal ha cambiado desde la validación. Revisa la siguiente entrega.")
@@ -84,21 +125,29 @@ def publish():
                 release.git(work,"add","--",*sorted(PORTAL),release.SOURCE_RECEIPT,DIRECTORY+"/latest.json")
                 release.git(work,"add","-f","--",DIRECTORY+"/"+filename(meta))
                 release.git(work,"commit","-m",f"Publica Qunbit Android {meta['versionName']} ({meta['versionCode']})")
+                from scripts.release_recovery import intent
+                intent(ROOT,meta,revision)
                 release.git(work,"push","--quiet","origin","HEAD:main")
             release.deploy(meta)
             if not release.verified_online(meta):
                 raise RuntimeError("No se pudo verificar la descarga estable")
             from scripts.tablet_delivery import after_publish
-            after_publish(ROOT, meta, apk)
+            after_publish(ROOT,meta,apk,source=source,revision=revision,
+                          previous=gate.get("previous_revision"),previous_name=gate["previous"]["versionName"])
             print(json.dumps(meta),flush=True)
         finally:
             release.git(release.RELAY,"worktree","remove","--force",str(work))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--check"]:
+    import argparse
+    cli=argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--check",action="store_true")
+    cli.add_argument("--on-hp",type=Path)
+    args=cli.parse_args()
+    if args.on_hp:
+        bind_operational_root(args.on_hp)
+    if args.check:
         print(json.dumps(validate()[3]))
-    elif not sys.argv[1:]:
-        publish()
     else:
-        raise SystemExit("Uso: python -m scripts.publish_verified_client [--check]")
+        publish()

@@ -333,8 +333,18 @@ def tick(directory, name, providers, clock):
             rows = [r for r in rows if len(json.loads(r["spec"])["energies"]) == 8]
         row = planned_candidate(rows, require_effect=not strict)
         if row is None:
-            return wait_group(name, "Este circuito no es compatible con el procesador.") if strict else idle
+            if strict:
+                return wait_group(name, "Este circuito no es compatible con el procesador.")
+            if name == live.OPEN and idle:
+                return dict(idle, study_eligible=True)
+            return idle
         adapter = providers[name]
+        if name == live.IQM:
+            from engines.quantum.setup_free import LocalAccount
+            from engines.quantum.iqm_free import IQMFree
+            iqm = adapter.get() if isinstance(adapter, LocalAccount) else adapter
+            if isinstance(iqm, IQMFree):
+                iqm.previous_backend = previous["backend"] if previous else None
         check = adapter.readiness()
         if not check.get("ready"):
             return status(

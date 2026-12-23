@@ -26,6 +26,8 @@ POST_BYTES = 360 * 1024
 IMAGE_BYTES = 256 * 1024
 GALLERY_BYTES = 512 * 1024 * 1024
 INITIAL_CENTS = 10000
+MIN_MEMBER_CENTS = 100
+MAX_MEMBER_CENTS = 100000000
 FEE = D("0.001")
 RULES = "Cada participante empieza con 100 CHF paper. El reto admite efectivo y un activo a la vez. Compra a la oferta, vende a la demanda y paga un 0,10 % por operación, redondeado al céntimo superior. El rendimiento desde el alta se valora al precio de venta del último libro público de Kraken."
 SCHEMA = """
@@ -34,6 +36,13 @@ CREATE TABLE IF NOT EXISTS investors(id INTEGER PRIMARY KEY,email TEXT NOT NULL 
  cash INTEGER NOT NULL DEFAULT 10000 CHECK(cash>=0),asset TEXT,units INTEGER NOT NULL DEFAULT 0 CHECK(units>=0));
 CREATE TABLE IF NOT EXISTS member_spaces(investor INTEGER PRIMARY KEY REFERENCES investors(id),
  space TEXT NOT NULL UNIQUE DEFAULT(lower(hex(randomblob(16)))), private INTEGER NOT NULL CHECK(private IN (0,1)));
+CREATE TABLE IF NOT EXISTS member_paper_capital(
+ investor INTEGER PRIMARY KEY REFERENCES investors(id), cents INTEGER NOT NULL CHECK(cents BETWEEN 100 AND 100000000), chosen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS member_equity_observations(
+ investor INTEGER NOT NULL REFERENCES investors(id), at REAL NOT NULL,
+ equity INTEGER NOT NULL CHECK(equity>=0),PRIMARY KEY(investor,at)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS member_paper_deferred(
+ investor INTEGER PRIMARY KEY REFERENCES investors(id), deferred REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(handle TEXT PRIMARY KEY,investor INTEGER NOT NULL REFERENCES investors(id),expires REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 CREATE TABLE IF NOT EXISTS images(hash TEXT PRIMARY KEY,body BLOB NOT NULL);
@@ -119,6 +128,8 @@ class Community:
         self.clock = clock
         with self.db() as db:
             db.executescript(SCHEMA)
+            from backend.native_member_runtime import SCHEMA as NATIVE_SCHEMA
+            db.executescript(NATIVE_SCHEMA)
 
     @contextmanager
     def db(self, write=False):
@@ -155,6 +166,9 @@ class Community:
                     (email, nick, salt, verifier, self.clock()),
                 ).lastrowid
                 db.execute("INSERT INTO member_spaces(investor,private) VALUES(?,?)", (investor, int(private)))
+                from backend import native_member_runtime as native
+                if not private and native.native_default(self):
+                    native.genesis_in_transaction(self,db,{"id":investor},10000,private_required=False)
             except sqlite3.IntegrityError as exc:
                 raise Denied(409, "Ese correo o alias ya está registrado") from exc
             return self.issue(db, investor, remember)
@@ -171,6 +185,9 @@ class Community:
         if not owner or not hmac.compare_digest(verifier, owner["verifier"]):
             raise Denied(401, "Credenciales incorrectas")
         with self.db(True) as db:
+            current=db.execute("SELECT salt,verifier FROM investors WHERE id=?",(owner["id"],)).fetchone()
+            if current is None or current["salt"]!=owner["salt"] or current["verifier"]!=owner["verifier"]:
+                raise Denied(401,"Credenciales incorrectas")
             return self.issue(db, owner["id"], remember)
 
     def user(self, session):
@@ -196,20 +213,71 @@ class Community:
                        (user["id"],))
             return db.execute("SELECT space FROM member_spaces WHERE investor=?", (user["id"],)).fetchone()[0]
 
+    @staticmethod
+    def capital_state(db, investor):
+        row=db.execute("""SELECT i.cash,i.asset,i.units,coalesce(m.private,0) AS private,
+            c.cents AS initial_cents, EXISTS(SELECT 1 FROM allocations a WHERE a.investor=i.id) AS used
+            FROM investors i LEFT JOIN member_spaces m ON m.investor=i.id
+            LEFT JOIN member_paper_capital c ON c.investor=i.id WHERE i.id=?""",(investor,)).fetchone()
+        if row is None:raise Denied(401,"Accede a tu cuenta.")
+        pending=bool(row["private"] and row["initial_cents"] is None and not row["used"]
+                     and row["cash"]==INITIAL_CENTS and row["asset"] is None and row["units"]==0)
+        return row,pending
+
+    def choose_capital(self,user,body):
+        from backend import native_member_runtime as native
+        if set(body)=={"capital_usd_cents"}:
+            from paper_trading.native_currency import NativeInputError
+            try:return native.choose_usd(self,user,body["capital_usd_cents"])
+            except NativeInputError as exc:raise Denied(409,exc.reason) from exc
+        if native.active(self,user):
+            if body=={"defer":True}:return native.view(self,user)
+            raise Denied(409,"El capital de la etapa USD ya esta sellado.")
+        if body=={"defer":True} and body.get("defer") is True:
+            with self.db(True) as db:
+                row,pending=self.capital_state(db,user["id"])
+                if not row["private"]:raise Denied(403,"La liga pública conserva el capital estándar.")
+                if pending:
+                    db.execute("INSERT OR IGNORE INTO member_paper_deferred VALUES(?,?)",(user["id"],self.clock()))
+            return self.me(user)
+        if native.native_default(self) and "capital_cents" in body:
+            raise Denied(409,"Actualiza Qunbit para configurar el capital inicial en USD.")
+        if set(body)!={"capital_cents"} or type(body.get("capital_cents")) is not int or not MIN_MEMBER_CENTS<=body["capital_cents"]<=MAX_MEMBER_CENTS:
+            raise Denied(400,"Elige un capital simulado de 1 a 1.000.000 CHF.")
+        cents=body["capital_cents"]
+        with self.db(True) as db:
+            row,pending=self.capital_state(db,user["id"])
+            if not row["private"]:raise Denied(403,"La liga pública conserva el capital estándar.")
+            if row["initial_cents"] is not None:
+                if row["initial_cents"]!=cents:raise Denied(409,"El capital inicial ya está configurado.")
+            elif not pending:
+                raise Denied(409,"La cartera ya tiene actividad. Se conserva su capital y su historial.")
+            else:
+                db.execute("INSERT INTO member_paper_capital VALUES(?,?,?)",(user["id"],cents,self.clock()))
+                db.execute("UPDATE investors SET cash=? WHERE id=?",(cents,user["id"]))
+        return self.me(user)
+
     def me(self, user):
+        from backend import native_member_runtime as native
+        if native.active(self,user):return native.view(self,user)
         with self.db() as db:
+            db.execute("BEGIN")
+            row,pending=self.capital_state(db,user["id"])
+            deferred=bool(db.execute("SELECT 1 FROM member_paper_deferred WHERE investor=?",(user["id"],)).fetchone())
             trades = db.execute(
                 """SELECT t.asset,t.side,t.units,t.price,t.gross_cents,t.fee_cents,t.source,t.at,t.book
                 FROM trades t JOIN allocations a ON a.id=t.allocation WHERE a.investor=? ORDER BY t.id DESC LIMIT 20""",
                 (user["id"],),
             ).fetchall()
-        return {
+        result={
             "nickname": user["nickname"],
             "joined_at": stamp(user["joined"]),
-            "capital_chf": 100,
-            "asset": user["asset"],
-            "units": str(D(user["units"]) / SCALE),
-            "cash_chf": user["cash"] / 100,
+            "capital_chf": (row["initial_cents"] if row["initial_cents"] is not None else INITIAL_CENTS)/100,
+            "capital_setup_required": pending,
+            "capital_prompt_pending": pending and not deferred,
+            "asset": row["asset"],
+            "units": str(D(row["units"]) / SCALE),
+            "cash_chf": row["cash"] / 100,
             "trades": [
                 {
                     "asset": t["asset"],
@@ -224,6 +292,73 @@ class Community:
                 }
                 for t in trades
             ],
+        }
+        from backend.paper_display import member_projection
+        result["display_portfolio"]=member_projection(self,result)
+        return result
+
+    def native_rehearsal_source(self,user):
+        from backend.native_member_source import source
+        return source(self,user)
+
+    def native_rehearsal_state(self,user,authority,*,marks,usdt_usd=None):
+        from paper_trading.native_epoch_authorization import NativeRehearsalAuthority
+        from paper_trading.native_currency import NativeInputError
+        if not isinstance(authority,NativeRehearsalAuthority):
+            raise NativeInputError("native_authority_required")
+        return authority.portfolio_view(account_scope="member:"+str(user["id"]),marks=marks,usdt_usd=usdt_usd)
+
+    def paper_chart(self,user):
+        from backend import native_member_runtime as native
+        if native.active(self,user):return native.view(self,user,chart=True)
+        """Actual account observations only; never use the owner's equity series."""
+        with self.db(True) as db:
+            row,pending=self.capital_state(db,user["id"])
+            if pending:
+                raise Denied(409,"Elige primero el capital inicial paper.")
+            now=self.clock()
+            capital=row["initial_cents"] if row["initial_cents"] is not None else INITIAL_CENTS
+            cash=row["cash"]
+            equity=cash if not row["units"] else None
+            source="Saldo contable paper" if equity is not None else None
+            quote_at=None
+            if row["units"]:
+                try:
+                    market=self.market()
+                    book=market[3].get(row["asset"]) if market else None
+                    if market and book and 0<=now-market[1]<=60 and book.current(now):
+                        equity=cash+cents(row["units"],book.bid)
+                        source=market[2]
+                        quote_at=stamp(min(book.bid_at,book.ask_at))
+                except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,ArithmeticError):
+                    pass
+            last=db.execute("SELECT at,equity FROM member_equity_observations WHERE investor=? ORDER BY at DESC LIMIT 1",(user["id"],)).fetchone()
+            observed=equity is not None and (last is None or now>=last["at"])
+            if observed and (last is None or now-last["at"]>=30 or last["equity"]!=equity):
+                db.execute("""INSERT INTO member_equity_observations VALUES(?,?,?)
+                    ON CONFLICT(investor,at) DO UPDATE SET equity=excluded.equity""",
+                    (user["id"],now,equity))
+                # Retain the first actual observation and the newest 10,000.
+                db.execute("""DELETE FROM member_equity_observations
+                    WHERE investor=? AND at < (
+                        SELECT at FROM member_equity_observations WHERE investor=?
+                        ORDER BY at DESC LIMIT 1 OFFSET 9999
+                    ) AND at <> (SELECT min(at) FROM member_equity_observations WHERE investor=?)""",
+                    (user["id"],user["id"],user["id"]))
+            rows=db.execute("""WITH ranked AS (
+                    SELECT at,equity,row_number() OVER(ORDER BY at) AS n,
+                    count(*) OVER() AS total FROM member_equity_observations WHERE investor=?
+                ) SELECT at,equity FROM ranked
+                WHERE n=1 OR n=total OR (n-1)%max(1,(total+497)/498)=0 ORDER BY at""",
+                (user["id"],)).fetchall()
+        return {
+            "state":{"capital_chf":capital/100,"cash_chf":cash/100,
+                     "equity_chf":equity/100 if observed else None,
+                     "pnl_chf":(equity-capital)/100 if observed else None,
+                     "asof":stamp(now) if observed else None,
+                     "valuation_fresh":observed,"source":source if observed else None,
+                     "quote_at":quote_at if observed else None},
+            "stats":{"equity":[{"at":stamp(r["at"]),"value_chf":r["equity"]/100} for r in rows]},
         }
 
     def post(self, user, body):
@@ -371,11 +506,28 @@ class Community:
         )
         with self.db() as db:
             rows = db.execute(
-                """SELECT nickname,joined,cash,asset,units FROM investors i
+                """SELECT id,nickname,joined,cash,asset,units FROM investors i
                    WHERE NOT EXISTS (SELECT 1 FROM member_spaces m WHERE m.investor=i.id AND m.private=1)"""
             ).fetchall()
         items = []
+        from backend import native_member_runtime as native
         for row in rows:
+            if native.active(self,row):
+                try:
+                    current=native.view(self,row); p=current["native_portfolio"]
+                    value=p["equity_usd"]
+                    opening=D(p["opening_equity_usd"])
+                    items.append(dict(nickname=row["nickname"],joined_at=stamp(row["joined"]),
+                                      reference="USD",capital_usd=float(opening),
+                                      equity_usd=float(value) if value is not None else None,
+                                      pnl_usd=float(D(value)-opening) if value is not None else None,
+                                      return_pct=float(100*(D(value)-opening)/opening) if value is not None and opening>0 else None,
+                                      asof=stamp(now),history_separate=True))
+                    continue
+                except (ValueError,OSError,sqlite3.Error,KeyError):
+                    items.append(dict(nickname=row["nickname"],joined_at=stamp(row["joined"]),
+                                      reference="USD",equity_usd=None,return_pct=None,history_separate=True))
+                    continue
             book = books.get(row["asset"])
             equity = (
                 None
@@ -396,8 +548,8 @@ class Community:
             )
         items.sort(
             key=lambda i: (
-                i["equity_chf"] is None,
-                -(i["equity_chf"] or 0),
+                i.get("return_pct") is None,
+                -(i.get("return_pct") or 0),
                 i["nickname"],
             )
         )
@@ -411,6 +563,11 @@ class Community:
         }
 
     def allocate(self, user, body):
+        from backend import native_member_runtime as native
+        if native.active(self,user):
+            from paper_trading.native_currency import NativeInputError
+            try:return native.allocate(self,user,body)
+            except NativeInputError as exc:raise Denied(409,exc.reason) from exc
         if set(body) - {"request_id"} != {"asset", "percent"}:
             raise Denied(400, "Indica activo y porcentaje")
         asset, percent = body["asset"], body["percent"]
@@ -526,9 +683,24 @@ class Community:
             )
         return {"allocation_id": allocation, "asset": asset, "percent": percent}
 
+    def display_me(self, user, result=None):
+        result=self.me(user) if result is None else result
+        if result.get("reference")=="USD":return result
+        from backend.currency_reference import portfolio_reference,member_core,display_reference
+        try:
+            core=member_core(self.market())
+        except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,ArithmeticError):
+            core={}
+        result["display_reference"]=display_reference(portfolio_reference(result,
+            getattr(self,"native_catalog",None),self.clock(),core=core))
+        return result
+
     def dispatch(self, app, req, body):
         route = req.path.removeprefix("/api/community/")
         token = app.getcookie(req, "community")
+        from backend import member_auth
+        if route in member_auth.ROUTES:
+            return member_auth.dispatch(app,req,body,route,token)
         if req.method == "POST" and route in ("register", "login"):
             remember = remember_choice(body)
             app.budget.take(
@@ -543,7 +715,7 @@ class Community:
                 issued = self.login(**body, remember=remember)
             else:
                 raise Denied(400, "Comprueba los campos de acceso")
-            response = app.json(self.me(self.user(issued)))
+            response = app.json(self.display_me(self.user(issued)))
             app.cookie(response, "community", issued, cookie_age(remember))
             return response
         user = self.user(token)
@@ -555,7 +727,34 @@ class Community:
             raise Denied(403, "La publicación social requiere un perfil de comunidad.")
         if req.method == "GET":
             if route == "me":
-                return app.json(self.me(user))
+                return app.json(self.display_me(user))
+            if route == "paper-chart":
+                if req.args:raise Denied(400,"La cartera se identifica exclusivamente por sesión.")
+                result=self.paper_chart(user)
+                if "native_portfolio" in result["state"]:return app.json(result)
+                from backend.currency_reference import portfolio_reference,member_core,display_reference
+                try:
+                    core=member_core(self.market())
+                except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,ArithmeticError):
+                    core={}
+                engine=getattr(app,"engine",None)
+                result["state"]["currency_reference"]=portfolio_reference(
+                    result["state"],getattr(engine,"universe",None),self.clock(),core=core)
+                result["state"]["display_reference"]=display_reference(result["state"]["currency_reference"])
+                from backend.paper_display import projection
+                current=projection(result["state"],result["state"]["currency_reference"])
+                result["state"]["display_portfolio"]=current
+                # Only actual observations in the new display series, per member.
+                with self.db(True) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS member_usd_display(investor INTEGER NOT NULL,at REAL NOT NULL,equity REAL NOT NULL,PRIMARY KEY(investor,at))")
+                    if current["valuation_fresh"] and current["asof"]:
+                        from backend.currency_reference import epoch
+                        t=epoch(current["asof"])
+                        if t is not None:
+                            db.execute("INSERT OR IGNORE INTO member_usd_display VALUES(?,?,?)",(user["id"],t,current["equity_usd"]))
+                    result["stats"]["equity_usd"]=[{"at":stamp(t),"value_usd":v} for t,v in reversed(db.execute(
+                        "SELECT at,equity FROM member_usd_display WHERE investor=? ORDER BY at DESC LIMIT 500",(user["id"],)).fetchall())]
+                return app.json(result)
             if route == "feed":
                 nick = None
                 if req.args:
@@ -582,6 +781,8 @@ class Community:
                 return app.json(self.post(user, body))
             if route == "like" and set(body) == {"post_id", "liked"}:
                 return app.json(self.like(user, **body))
+            if route == "capital":
+                return app.json(self.display_me(user,self.choose_capital(user,body)))
             if route == "allocation":
                 return app.json(self.allocate(user, body))
         raise Denied(404, "Recurso de comunidad desconocido")

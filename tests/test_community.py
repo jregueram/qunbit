@@ -331,6 +331,45 @@ class Investors(unittest.TestCase):
         self.assertTrue(copy.feed(bob)["items"][0]["liked"])
         self.assertEqual(copy.photo(row["image_url"].split("/")[-1]).data, photo.data)
 
+    def test_member_chart_records_own_equity_not_owner_and_rejects_stale_books(self):
+        chart=lambda client:self.get(client,"community/paper-chart")
+        guest=self.client()
+        self.assertEqual(chart(guest).status_code,401)
+        owner=self.client()
+        self.assertEqual(self.post(owner,"login",self.owner_creds).status_code,200)
+        self.assertEqual(chart(owner).status_code,401)
+        first=chart(self.first).json
+        self.assertEqual(first["state"]["equity_chf"],100)
+        self.assertEqual(len(first["stats"]["equity"]),1)
+        self.assertEqual(chart(self.first).json["stats"],first["stats"])
+        self.assertEqual(self.get(self.first,"community/paper-chart?investor=2").status_code,400)
+        self.now+=31
+        self.snapshot("10","10")
+        self.assertEqual(self.post(self.first,"community/allocation",dict(asset="BTC",percent=100,request_id=str(uuid4()))).status_code,200)
+        bought=chart(self.first).json
+        self.assertEqual(bought["state"]["equity_chf"],99.9)
+        self.assertEqual(bought["state"]["pnl_chf"],-.1)
+        self.assertEqual(len(bought["stats"]["equity"]),2)
+        self.assertEqual(chart(self.second).json["stats"]["equity"][-1]["value_chf"],100)
+        self.now+=31
+        self.snapshot("11","12")
+        self.assertEqual(chart(self.first).json["state"]["equity_chf"],109.89)
+        self.now+=61
+        stale=chart(self.first).json
+        self.assertIsNone(stale["state"]["equity_chf"])
+        self.assertFalse(stale["state"]["valuation_fresh"])
+        self.assertEqual(stale["stats"]["equity"][-1]["value_chf"],109.89)
+        self.assertEqual(len(stale["stats"]["equity"]),3)
+        self.snapshot("11","12")
+        self.assertEqual(self.post(self.first,"community/allocation",dict(asset="BTC",percent=0,request_id=str(uuid4()))).status_code,200)
+        sold=chart(self.first).json
+        self.assertEqual(sold["state"]["equity_chf"],109.78)
+        self.assertEqual(sold["stats"]["equity"][-1]["value_chf"],109.78)
+        self.assertEqual(chart(self.second).json["state"]["equity_chf"],100)
+        with closing(sqlite3.connect(self.engine.db)) as db:
+            self.assertEqual(db.execute("SELECT units FROM wallet WHERE asset='CHF'").fetchone()[0],1000000)
+            self.assertEqual(db.execute("SELECT count(*) FROM fills").fetchone()[0],0)
+
     def test_scored_public_books_fees_depth_rollback_and_staleness(self):
         def allocate(client, asset="BTC", percent=100, **extra):
             return self.post(

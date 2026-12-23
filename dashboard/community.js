@@ -2,7 +2,16 @@
 (() => {
   const $ = id => document.getElementById(id);
   const memberMenu = document.querySelector(".member-menu");
-  const francs = new Intl.NumberFormat("es-ES", {style:"currency", currency:"CHF"});
+  const dollars = new Intl.NumberFormat("es-ES", {style:"currency", currency:"USD",currencyDisplay:"code"});
+  const francs={format(value){
+    const rate=member?.display_reference?.legacy_unit_to_usd;
+    return value!=null && Number.isFinite(Number(value)) && Number.isFinite(rate) && rate>0
+      ? dollars.format(Number(value)*rate) : "No disponible";
+  }};
+  const display=(item,field)=>{
+    if(item?.reference==="USD")return item[field+"_usd"]==null?"No disponible":dollars.format(Number(item[field+"_usd"]));
+    return francs.format(item?.[field+"_chf"]);
+  };
   const percent = new Intl.NumberFormat("es-ES", {minimumFractionDigits:2, maximumFractionDigits:2, signDisplay:"exceptZero"});
   const date = new Intl.DateTimeFormat("es-ES", {dateStyle:"short", timeStyle:"short"});
   const message = (id, value) => { $(id).textContent = value; };
@@ -152,24 +161,24 @@
       row.dataset.self = String(investor.nickname === member.nickname);
       const name = node("td"), result = node("td");
       name.append(author(investor.nickname)); result.append(returnCell(investor.return_pct));
-      row.append(node("td",index + 1),name,node("td",investor.equity_chf == null ? "—" : francs.format(investor.equity_chf)),result);
+      row.append(node("td",index + 1),name,node("td",display(investor,"equity")),result);
       board.append(row);
       if (index < 3) {
         const entry = node("li"); entry.append(node("span",index + 1),author(investor.nickname),returnCell(investor.return_pct)); leaders.append(entry);
       }
     });
     const own = ranking.items.find(item => item.nickname === member.nickname);
-    message("summary-equity",own?.equity_chf != null ? francs.format(own.equity_chf) : francs.format(member.cash_chf) + " en efectivo");
-    message("summary-profit",own?.return_pct != null ? percent.format(own.return_pct) + " % desde el alta" : "Capital inicial de 100 CHF");
-    message("own-cash",francs.format(member.cash_chf) + " en efectivo");
+    message("summary-equity",own ? display(own,"equity") : display(member,"cash") + " en efectivo");
+    message("summary-profit",own?.return_pct != null ? percent.format(own.return_pct) + " % desde el alta" : "Capital histórico · equivalente USD");
+    message("own-cash",display(member,"cash") + " en efectivo");
     message("own-holdings",member.asset ? member.units + " " + member.asset + " en cartera" : "Cartera íntegramente en efectivo");
     const fills = $("fills"); fills.replaceChildren();
     if (!member.trades.length) fills.append(node("p","Todavía no has realizado operaciones en la liga.","empty"));
     else {
       const list = node("ul");
       for (const trade of member.trades) {
-        const item = node("li", (trade.side === "buy" ? "Compra" : "Venta") + " · " + trade.quantity + " " + trade.asset + " · " + francs.format(trade.gross_chf));
-        item.append(node("small",when(trade.at) + " · Precio " + trade.price_chf + " CHF · Comisión " + francs.format(trade.fee_chf) + " · " + trade.source));
+        const item = node("li", (trade.side === "buy" ? "Compra" : "Venta") + " · " + trade.quantity + " " + trade.asset + " · " + (member.reference==="USD" ? dollars.format(Number(trade.gross_usd)) : francs.format(trade.gross_chf)));
+        item.append(node("small",when(trade.at) + " · Comisión " + (member.reference==="USD" ? dollars.format(Number(trade.fee_usd)) : francs.format(trade.fee_chf)+" (equiv.)")));
         list.append(item);
       }
       fills.append(list);

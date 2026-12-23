@@ -34,15 +34,17 @@ class CampaignLimitsTests(unittest.TestCase):
         def commit(key,n,tag): return self.orders.execute(key,"buy",str(n),tag,preview(key,n))
         with self.assertRaisesRegex(Denied,"comisiones"):
             preview("gate:AAA",15)
-        stale=preview("other:AAA",10)
+        with self.assertRaisesRegex(Denied,"Ruta paper no compatible"):
+            preview("other:AAA",10)
+        stale=preview("kraken:AAA",10)
         receipt=commit("gate:AAA",14,"campaign-order-1")
         self.assertEqual(receipt["campaign_limits"]["order_cost_cents"],receipt["gross_chf"]*100+receipt["fee_chf"]*100)
         with self.assertRaisesRegex(Denied,"comisiones"):
-            self.orders.execute("other:AAA","buy","10","campaign-order-2",stale)
+            self.orders.execute("kraken:AAA","buy","10","campaign-order-2",stale)
         commit("gate:BBB",14,"campaign-order-3")
         with self.assertRaisesRegex(Denied,"comisiones"):
             preview("gate:CCC",7)
-        preview("other:CCC",7)
+        preview("kraken:CCC",7)
         self.engine._verify()
 
     def test_core_and_extended_asset_venue_aggregate_after_partial_sale(self):

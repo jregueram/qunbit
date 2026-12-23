@@ -48,7 +48,7 @@ final class UpdateRelease {
         http.setInstanceFollowRedirects(false);
         http.setUseCaches(false);
         http.setConnectTimeout(12000);
-        http.setReadTimeout(60000); // Render Free can take time to wake up.
+        http.setReadTimeout(60000); // Bounded private HTTPS download.
         try {
             if (http.getResponseCode() != 200 || http.getContentLengthLong() > limit)
                 throw new IOException("Respuesta de actualización no válida");

@@ -35,6 +35,8 @@ def freeze(journal, directory, signal, market, proposed, units, gross, fee, sele
     if inserted.rowcount:
         from learning.team_postseal import enroll
         enroll(journal, signal, market, now, proposed+900, ballot, candidate)
+        from learning.expansion_study import freeze as freeze_physical
+        freeze_physical(journal,directory,signal,market,proposed,now,ballot["opinion"])
 
 
 def report(directory,now,*,since=0):

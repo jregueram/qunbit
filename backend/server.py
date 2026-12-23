@@ -1,4 +1,4 @@
-﻿"""Servidor privado Qunbit. Una sola autoridad paper, independiente de las sesiones web."""
+"""Servidor privado Qunbit. Una sola autoridad paper, independiente de las sesiones web."""
 
 import argparse
 from collections import deque
@@ -20,13 +20,13 @@ from backend.authority import exclusive
 from backend.identity import Accounts, Denied, Settings, cookie_age, google_choice, remember_choice
 from backend.markets import MarketUniverse
 from backend.verdicts import PhysicalVerdicts
-from backend import quantum_observer
+from backend import quantum_observer, quantum_supervisor
 from engines.quantum import orchestration
 from backend import belenos_decisions
 from backend.community import Community, POST_BYTES
 from agents.registry import Registry
 
-AI_ENGINE_VERSION = "2026.12.6.12"
+AI_ENGINE_VERSION = "2026.12.23.39"
 DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 ASSETS = {".html", ".css", ".js", ".svg", ".png", ".woff2", ".ico"}
 
@@ -90,12 +90,34 @@ class Application:
         self.owner_performance=PrivatePerformance(engine.directory,engine.clock)
         self.physical_verdicts=PhysicalVerdicts(engine.directory,clock=engine.clock)
         if not hasattr(engine,"universe"):
-            engine.universe=MarketUniverse(accounts.path.parent,reserve_entry_fees=getattr(engine,"reserve_entry_fees",False))
+            native=getattr(engine,"native_runtime",None)
+            engine.universe=MarketUniverse(accounts.path.parent,reserve_entry_fees=getattr(engine,"reserve_entry_fees",False),
+                native_settlement=bool(native is not None and native.authority.operational))
+        self.community.native_catalog=engine.universe
         self.roles = roles
+        self._study_lock = threading.Lock()
+        self._study_cache = {}
         self.budget = Budget()
         self.secure = settings.origin.startswith("https:")
         self.prefix = "__Host-qunbit-" if self.secure else "qunbit-"
         self.host = urlsplit(settings.origin).netloc
+
+    def study_metrics(self, native):
+        """Cache only expensive research aggregates, never the portfolio or live decisions."""
+        with self._study_lock:
+            stamp, data = self._study_cache.get(native, (0, None))
+            if data is not None and 0 <= time.monotonic() - stamp < 30:
+                return data
+            from learning.hybrid_tournament_v93 import report
+            from learning.native_feedback94 import public_status
+            path = self.engine.directory
+            data = dict(research_as_of=self.engine.clock(), hybrid_research=report(path),
+                        native_learning=public_status(path))
+            if native:
+                from learning.securities_research98 import status
+                data["securities_research"] = status(path)
+            self._study_cache[native] = time.monotonic(), data
+            return data
 
     def cookie(self, res, name, value, age):
         res.set_cookie(
@@ -182,6 +204,9 @@ class Application:
             if method != "GET":
                 raise Denied(404, "Recurso desconocido")
             return self.static(path)
+        if path.startswith("/api/cluster/"):
+            from backend.cluster_compute import dispatch
+            return dispatch(self, req, body)
         if path.startswith("/api/contributions/"):
             from backend.volunteer_compute import dispatch
             return dispatch(self, req, body)
@@ -192,7 +217,7 @@ class Application:
             return self.json(
                 {
                     "version": "1.1.0-beta.1",  # wire compatibility with deployed desktop clients
-                    "release_version": "2.0.0-beta.23",
+                    "release_version": "2.0.0-beta.92",
                     "ai_engine_version": AI_ENGINE_VERSION,
                     "verified_android_release": verified_android_release(self.engine.directory),
                     "allocation_profile": "autonomous_paper" if getattr(self.engine, "autonomous_paper", False) else "legacy_paper",
@@ -270,6 +295,13 @@ class Application:
                 self.budget.take("codex-controls",12)
                 return self.json(codex_monitor.control(body))
         if path == "/api/qwen":
+            if method=="POST" and body.get("action")=="research_route":
+                from engines.quantum.expansion_dispatch import control
+                if set(body)!={"action","route","enabled"} or not isinstance(body.get("route"),str):
+                    raise Denied(400,"Control de destino inválido")
+                try:control(self.engine.directory,body["route"],body["enabled"])
+                except ValueError as exc:raise Denied(400,str(exc)) from exc
+                return self.json({"route":body["route"],"enabled":body["enabled"]})
             from backend import qwen_panel
             if method == "GET":
                 return self.json(qwen_panel.status(self.engine.directory,account["username"]))
@@ -291,29 +323,39 @@ class Application:
                 from backend.cooperative_compute import latest
                 report = compute_share(self.engine.directory, account["username"], self.engine.clock())
                 report["general"] = latest(self.engine.directory)
+                from backend.history_pool132 import latest as latest_history
+                report["history_comparison"] = latest_history(self.engine.directory)
                 from backend.market_comparisons import report as comparison_report
                 report["market_comparisons"] = comparison_report(self.engine.directory,self.engine.clock())
+                from backend.compute_team import snapshot
+                report["team_capacity"] = snapshot(self.engine.directory,account["username"],report,report["as_of"])
                 return self.json(report)
             if method == "POST" and body.get("action")=="peer_task_general":
                 from backend.qwen_peer import request as peer_request
                 from backend.cooperative_compute import claim_android
+                from backend.mobile_capacity import normalize
+                request_body=dict(body,action="peer_task")
+                history=request_body.pop("history_v1",False) is True
                 response = peer_request(self.engine.directory, account["username"],
-                                        dict(body, action="peer_task"), self.engine.clock())
+                                        request_body, self.engine.clock(), public_only=True)
                 if response.get("task") is None:
-                    response["general"] = claim_android(self.engine.directory, account["username"], body["device_id"])
+                    profile=normalize(body.get("capacity"))
+                    if history:profile=dict(profile or {},history_v1=True)
+                    response["general"] = claim_android(self.engine.directory, account["username"], body["device_id"],profile)
                 return self.json(response)
             if method == "POST" and body.get("action") == "general_task":
                 from backend.cooperative_compute import claim_android
-                if set(body) != {"action", "device_id"}:
+                from backend.mobile_capacity import normalize
+                if set(body)-{"capacity"} != {"action", "device_id"}:
                     raise Denied(400, "Solicitud de cálculo incompleta.")
-                job = claim_android(self.engine.directory, account["username"], body["device_id"])
+                job = claim_android(self.engine.directory, account["username"], body["device_id"],normalize(body.get("capacity")))
                 return self.json({"general": job})
             if method == "POST" and body.get("action")=="general_result":
                 from backend.cooperative_compute import accept_android
                 return self.json(accept_android(self.engine.directory, account["username"], body))
             if method == "POST" and body.get("action") in ("peer_task","peer_vote","peer_render","peer_observation"):
                 from backend.qwen_peer import request as peer_request
-                return self.json(peer_request(self.engine.directory,account["username"],body,self.engine.clock()))
+                return self.json(peer_request(self.engine.directory,account["username"],body,self.engine.clock(),public_only=True))
             if method == "POST" and body.get("action")=="activity":
                 from backend.qwen_activity import activity
                 return self.json(activity(self.engine.directory,body))
@@ -326,6 +368,10 @@ class Application:
             if method == "POST" and body.get("action")=="device_turn" and set(body) in ({"action","id","question","answer"},{"action","id","question","answer","model"}):
                 from backend.qwen_conversation import ingest
                 self.budget.take("qwen-chat",12)
+                from backend.native_activity98 import factual_question
+                if isinstance(body["question"], str) and factual_question(body["question"]):
+                    return self.json(qwen_panel.ask(self.engine.directory, account["username"],
+                                                    body["question"], body["id"]))
                 ingest(self.engine.directory,account["username"],body["question"],body["id"],answer=body["answer"],model=body.get("model"))
                 return self.json({"accepted":True,"id":body["id"]})
             if method == "POST" and set(body) in ({"question"},{"question","id"}):
@@ -384,7 +430,17 @@ class Application:
                 from backend.qwen_panel import decision_revision
                 from backend.qwen_conversation import revision as chat_revision
                 state=self.engine.state()
+                from backend.currency_reference import portfolio_reference,display_reference
+                if "native_portfolio" not in state:
+                    state["currency_reference"]=portfolio_reference(state,self.engine.universe,self.engine.clock())
+                    state["display_reference"]=display_reference(state["currency_reference"])
+                from backend.paper_display import projection
+                state["display_portfolio"]=projection(state,state.get("currency_reference",{}))
                 display_orders(state["orders"])
+                state.update(self.study_metrics("native_portfolio" in state))
+                if "native_portfolio" in state:
+                    from learning.intraday_report import public as intraday_public
+                    state["intraday_study"]=intraday_public(self.engine.directory,self.engine.clock())
                 strategy = getattr(self.engine, "diversified", None)
                 return self.json({**state,"qwen_decision_revision":decision_revision(self.engine.directory),"qwen_chat_revision":chat_revision(self.engine.directory,account["username"]),"market_universe":self.engine.universe.summary(),"physical_verdicts":self.physical_verdicts.get(),
                                   "quantum_observer":quantum_observer.summary(self.engine.directory),
@@ -396,7 +452,9 @@ class Application:
                 from backend.hybrid_catalogue import catalogue
                 return self.json(catalogue())
             if path == "/api/stats":
-                return self.json({**self.engine.stats(),"owner_performance":self.owner_performance.get()})
+                result=self.engine.stats()
+                if result.get("reference")!="USD":result["owner_performance"]=self.owner_performance.get()
+                return self.json(result)
             readers = {
                 "/api/agents": self.roles.list,
                 "/api/orders": lambda: display_orders(self.engine.orders()),
@@ -449,7 +507,8 @@ class Application:
             res = self.json({"error": "Datos no vÃ¡lidos"})
             res.status_code = 400
         except Exception as exc:
-            print("Fallo de servicio:", type(exc).__name__, flush=True)
+            from backend.local_diagnostics import location
+            print("Fallo de servicio:", location(exc), flush=True)
             res = self.json({"error": "No se pudo completar la solicitud"})
             res.status_code = 500
         res.headers.setdefault("Cache-Control","no-store")
@@ -506,8 +565,18 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
         observer=None
         continuous=None
         public_compute=None
+        quant_research=None
+        compute_lab=None
+        confirm33=None
+        issuer34=None
+        swing35=None
+        station_observer=None
         comparison_worker=None
         public_reader=None
+        hybrid_research=None
+        securities_research=None
+        broker_sessions=None
+        alpaca_research=None
         try:
             from backend.cross_assets import snapshot as cross_snapshot
             from paper_trading.universe_strategy import UniverseStrategy
@@ -522,15 +591,30 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
                 comparison_worker=ComparisonWorker(directory,engine.universe)
                 comparison_worker.start()
             roles.enable_public_sources()
+            if autonomous_paper and directory.resolve()==authority.resolve() and engine.native_runtime is not None:
+                from learning.hybrid_tournament_v93 import Worker as HybridResearchWorker
+                hybrid_research=HybridResearchWorker(directory,engine=engine)
+                engine.hybrid_research=hybrid_research
+                hybrid_research.start()
+                from learning.securities_research98 import Worker as SecuritiesResearchWorker
+                securities_research=SecuritiesResearchWorker(directory)
+                securities_research.start()
+                from backend.alpaca_paper99 import Worker as AlpacaResearchWorker
+                alpaca_research=AlpacaResearchWorker(directory)
+                alpaca_research.start()
+                from backend.paper_brokers112 import Worker as BrokerSessions
+                broker_sessions=BrokerSessions(directory)
+                broker_sessions.start()
             engine.start()
-            engine.market_orders.start()
-            engine.universe_strategy.start()
+            if engine.native_runtime is None:
+                engine.market_orders.start()
+                engine.universe_strategy.start()
             from paper_trading.weekly_forward import WeeklyForward
             engine.weekly_forward = WeeklyForward(directory)
             engine.weekly_forward.start()
             exporter.start()
             monitor=None
-            observer=quantum_observer.start(directory)
+            observer=quantum_supervisor.start(directory)
             from learning.public_disclosures import DiscoveryWorker
             public_reader = DiscoveryWorker(directory / "public-learning.sqlite3")
             public_reader.start()
@@ -542,14 +626,38 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
                 from backend.cooperative_compute import Worker
                 public_compute=Worker(directory)
                 public_compute.start()
+                from backend.quant_research import Worker as QuantResearchWorker
+                quant_research=QuantResearchWorker(directory)
+                quant_research.start()
+                from backend.compute_lab import Worker as ComputeLab
+                compute_lab=ComputeLab(directory)
+                compute_lab.start()
+                from backend.station import Worker as StationObserver
+                station_observer=StationObserver(directory)
+                station_observer.start()
+                from learning.confirm33 import Worker as ConfirmationWorker
+                confirm33=ConfirmationWorker(directory,engine.universe)
+                confirm33.start()
+                from learning.issuer_watch34 import Worker as IssuerObserver
+                issuer34=IssuerObserver(directory,roles)
+                issuer34.start()
+                from learning.swing_watch35 import Worker as SwingObserver
+                swing35=SwingObserver(directory,engine.universe)
+                swing35.start()
             yield server, app
         finally:
             if comparison_worker is not None:comparison_worker.close()
+            if swing35 is not None:swing35.close()
+            if issuer34 is not None:issuer34.close()
+            if confirm33 is not None:confirm33.close()
+            if station_observer is not None:station_observer.close()
             if public_compute is not None:public_compute.close()
+            if compute_lab is not None:compute_lab.close()
+            if quant_research is not None:quant_research.close()
             if continuous is not None:continuous.close()
             if public_reader is not None:
                 public_reader.close()
-            quantum_observer.stop(observer)
+            quantum_supervisor.stop(observer)
             if hasattr(engine,"diversified"):engine.diversified.close()
             if hasattr(engine,"weekly_forward"):engine.weekly_forward.close()
             if monitor is not None:monitor.close()
@@ -559,6 +667,10 @@ def runtime(directory, port, *, host="127.0.0.1", autonomous_paper=False):
             server.close()
             server.task_dispatcher.shutdown()
             engine.close()
+            if hybrid_research is not None:hybrid_research.close()
+            if securities_research is not None:securities_research.close()
+            if broker_sessions is not None:broker_sessions.close()
+            if alpaca_research is not None:alpaca_research.close()
             exporter.close()
             roles.close()
 

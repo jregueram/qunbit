@@ -37,11 +37,23 @@ STOCKS = {
     "AAPL": ("Apple", "equity"),
     "MSFT": ("Microsoft", "equity"),
     "IBM": ("IBM", "equity"),
+    "NVDA": ("NVIDIA", "equity"),
+    "AMZN": ("Amazon", "equity"),
+    "GOOGL": ("Alphabet", "equity"),
+    "META": ("Meta Platforms", "equity"),
+    "JPM": ("JPMorgan Chase", "equity"),
+    "SPY": ("SPDR S&P 500 ETF Trust", "etf"),
+    "VOO": ("Vanguard S&P 500 ETF", "etf"),
+    "VTI": ("Vanguard Total Stock Market ETF", "etf"),
+    "VT": ("Vanguard Total World Stock ETF", "etf"),
+    "QQQ": ("Invesco QQQ Trust", "etf"),
     "BND": ("Vanguard Total Bond Market ETF", "bond_etf"),
     "IEF": ("iShares 7–10 Year Treasury Bond ETF", "bond_etf"),
     "GLD": ("SPDR Gold Shares", "commodity_etf"),
     "SLV": ("iShares Silver Trust", "commodity_etf"),
 }
+from backend.equity_routes124 import EXPECTED
+STOCKS.update({k:(v[1],"equity") for k,v in EXPECTED.items()})
 TAIWAN_ASSETS = {
     "twse": {
         "2330": ("Taiwan Semiconductor Manufacturing", "equity"),
@@ -435,13 +447,8 @@ def _executable(row, valid, reason):
 
 
 def _alpaca_headers():
-    key, secret = (
-        os.environ.get("APCA_API_KEY_ID"),
-        os.environ.get("APCA_API_SECRET_KEY"),
-    )
-    if not key or not secret:
-        return None
-    return {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+    from backend.alpaca_paper99 import headers
+    return headers()
 
 
 def _alpaca(symbols):

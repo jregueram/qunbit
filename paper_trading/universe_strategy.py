@@ -5,6 +5,7 @@ from itertools import zip_longest
 from contextlib import closing
 from datetime import datetime
 from decimal import Decimal as D
+from paper_trading.native_currency import settlement_venue
 import hashlib
 import json
 import math
@@ -40,6 +41,83 @@ from paper_trading.weekly_veto_study import WeeklyVetoStudy
 from paper_trading import campaign_limits
 from paper_trading import weekly_budget
 
+def add_rotation(first, markets, candidates, slots):
+    """Count held and due symbols once, even when they are also eligible."""
+    remaining = max(0, slots - sum(key in markets for key in first))
+    for key in candidates:
+        if not remaining:
+            break
+        if key not in first:
+            first[key] = markets[key]
+            remaining -= 1
+
+
+def below_fee_bar(result, now):
+    """Only deprioritize a flat forecast that even a zero spread cannot rescue."""
+    import math
+    forecast = result.get("forecast") or {}
+    mean = forecast.get("forecast_used")
+    fee = result.get("stress_per_leg")
+    stamp = forecast.get("source_at")
+    if (result.get("reason") == "allocation_unchanged"
+            and forecast.get("target_fraction") == 0
+            and all(type(v) in (float, int) and math.isfinite(v) for v in (mean, fee))
+            and fee >= 0 and mean <= fee and stamp == int(now//300)*300):
+        return stamp
+    return None
+
+
+def prioritize_fresh(rows, pinned, deferred, now):
+    bar = int(now//300)*300
+    return {k: rows[k] for k in sorted(rows, key=lambda k: k not in pinned and deferred.get(k) == bar)}
+
+
+def negative_fx_bar(result, now):
+    """Only cache an abstention on a completed FX bar with nonpositive mean."""
+    forecast = result.get("forecast") or {}
+    stamp = forecast.get("source_at")
+    mean = forecast.get("forecast_used")
+    if (result.get("reason") == "allocation_unchanged" and forecast.get("target_fraction") == 0
+            and isinstance(mean, (float, int)) and mean <= 0
+            and stamp == int(now//300)*300):
+        return stamp
+    return None
+
+
+def owner_rotation(catalog, now, funded, skip, last, cooldown, cash_short, limit):
+    """Use only the funded native spot routes. Never alias a token to its underlying."""
+    from backend.markets import market_status
+    if limit <= 0 or not hasattr(catalog, "by_key") or not hasattr(catalog, "lock"):
+        return []
+    with catalog.lock:
+        candidates = [(k, r.get("asset_class")) for k,r in catalog.by_key.items()
+                      if r.get("asset_class") in ("fiat", "gold_token", "tokenized_equity")
+                      or r.get("base") in ("GLDON", "SLVON", "GLDX", "PAXG", "XAUT")]
+    groups = {}
+    for key,kind in candidates:
+        if key in skip or cooldown.get(key,0)>now or last.get(key,0)>now-300:
+            continue
+        r = catalog.lookup(key,now)
+        if (not r or r.get("market_key")!=key or r.get("venue") not in ENDPOINTS
+                or (r["venue"],r.get("quote")) not in funded or r.get("quote") not in ("USD","USDT","EUR")
+                or not r.get("manual_available") or market_status(r,now) not in ("candidate","below_cost")
+                or r.get("comparison_s") is None or cash_short(r)):
+            continue
+        if r.get("base") == "SLVON":
+            kind="silver_token"
+        elif r.get("base") in ("GLDON","GLDX","PAXG","XAUT"):
+            kind="gold_token"
+        groups.setdefault(kind,[]).append(r)
+    result=[]
+    classes=["fiat","gold_token","silver_token","tokenized_equity"]
+    offset=int(now//60)%len(classes)
+    for kind in classes[offset:]+classes[:offset]:
+        if groups.get(kind):
+            result.append(min(groups[kind],key=lambda r:(last.get(r["market_key"],0),
+                              -(r.get("quote_volume_24h") or 0),r["market_key"])))
+    return result[:min(2,limit)]
+
+
 ENDPOINTS = {
     "kraken": "https://api.kraken.com/0/public/OHLC",
     "gate": "https://api.gateio.ws/api/v4/spot/candlesticks",
@@ -49,7 +127,8 @@ from paper_trading import opportunity_recovery
 
 SECONDARY_LIMIT = 24
 QPU_BATCH = 8
-SUPPORTED = frozenset((*ENDPOINTS, "alpaca_iex"))
+from paper_trading import native_fx124 as spot124
+SUPPORTED = frozenset((*ENDPOINTS, "alpaca_iex",*spot124.SOURCES))
 
 
 def automatic_id(key, fingerprint, side):
@@ -153,6 +232,13 @@ class UniverseStrategy:
         self.due = {}
         self.pinned = ()
         self.pin_until = 0
+        self.native_focus=()
+        self.native_focus_until=0
+        self.native_retry={}
+        self.native_cash_routes={}
+        self.native_cooldown={}
+        self.native_book_failures={}
+        self.native_last_evaluated={}
         self.last_demand = {}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(belenos_decision.SCHEMA)
@@ -230,10 +316,23 @@ class UniverseStrategy:
                             revision=auth.get("proposal_hash") or "",seq=auth.get("seq"))
                     deadline = proof.get("expires_at") if isinstance(proof, dict) else None
                     if isinstance(deadline, (int, float)) and 0 < deadline <= now:
-                        journal.execute(
+                        # Keep the evidence until the exact grant expires as well.
+                        # This is observation only: the original quote remains unusable.
+                        end = auth.get("expires")
+                        if (auth.get("policy") == "hp-specialists-on-demand-v1"
+                                and auth.get("request_id") == key and auth.get("status") == "timely"
+                                and grant.get("action") == "pass"
+                                and type(end) in (int, float) and math.isfinite(end)
+                                and now < end):
+                            continue
+                        changed = journal.execute(
                             "UPDATE attempts SET status='expired' WHERE id=? AND status='pending' AND receipt=?",
                             (key, raw),
-                        )
+                        ).rowcount
+                        if changed:
+                            opportunity_recovery.record_outcome(
+                                journal,key,grant,now,"expired",
+                                "Se observo el vencimiento de la autorizacion sin asiento vinculado en la consulta.")
 
     @staticmethod
     def _record_execution(journal, key, receipt):
@@ -285,23 +384,43 @@ class UniverseStrategy:
     def bars(self, row, *, include_activity=False):
         key = row["market_key"]
         now = self.clock()
+        if row["venue"] in spot124.SOURCES:
+            bars=spot124.history(row["venue"],row["market_id"],now)
+            if not bars:
+                from paper_trading.native_currency import NativeInputError
+                raise NativeInputError("insufficient_consecutive_bars")
+            # Activity is observed quote changes, never inferred traded volume.
+            activity=[int(a[1]!=b[1]) for a,b in zip(bars[-6:],bars[-5:])]
+            return (bars,activity) if include_activity else bars
+        if row.get("session_end") and row["venue"]=="alpaca_iex" and self.fetch is candles:
+            from paper_trading.native_iex import history
+            bars=list(history(row["market_id"],now))
+            if not bars:
+                from paper_trading.native_currency import NativeInputError
+                raise NativeInputError("insufficient_consecutive_bars")
+            return (bars,[1]*5) if include_activity else bars
         if now >= self.due.get(key, 0):
             fetched = (self.fetch(row, self.clock, count=144)
                        if getattr(self.engine, "autonomous_paper", False) and self.fetch is candles
                        else self.fetch(row, self.clock))
-            self.due[key] = now + (3 if now % 300 < 30 else 15)
+            if row["venue"]=="alpaca_iex" and self.fetch is candles:
+                # closed_bars accepts only nonzero trade count AND volume.
+                fetched=[(*bar[:3],1) for bar in fetched]
+            # Keep the first causal close per venue/market/bar; activity must match it.
+            fetched=sorted((r for r in fetched if r[0]<=r[2]<=self.clock()),key=lambda r:r[2])
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.executemany(
                     "INSERT OR IGNORE INTO bars VALUES(?,?,?,?)",
                     [(key, *r[:3]) for r in fetched],
                 )
-                db.executemany("INSERT OR IGNORE INTO bar_activity VALUES(?,?,?,?,?)",
-                               [(key,*r[:3],int(r[3])) for r in fetched if len(r)==4 and r[3] is not None])
+                db.executemany("INSERT OR IGNORE INTO bar_activity SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bars WHERE market=? AND close_at=? AND close_price=?)",
+                               [(key,*r[:3],int(r[3]),key,r[0],r[1]) for r in fetched if len(r)==4 and r[3] is not None])
                 db.execute(
                     "DELETE FROM bars WHERE market=? AND close_at<?",
                     (key, now - 7 * 86400),
                 )
                 db.execute("DELETE FROM bar_activity WHERE market=? AND close_at<?",(key,now-7*86400))
+            self.due[key] = now + (3 if now % 300 < 30 else 15)
             if fetched and max(r[0] for r in fetched) == int(now // 300) * 300:
                 self.due[key] = (int(now // 300) + 1) * 300 + 1
         cutoff = self.clock()
@@ -318,10 +437,407 @@ class UniverseStrategy:
                 contiguous.clear()
             contiguous.append(r)
         if len(contiguous) < 3 or cutoff - contiguous[-1][0] >= 330:
-            raise ValueError("Sin cierres consecutivos vigentes")
+            from paper_trading.native_currency import NativeInputError
+            reason = "insufficient_consecutive_bars" if len(contiguous) < 3 else "native_bars_stale"
+            raise NativeInputError(reason)
         prices = [r[:3] for r in contiguous]
         activity = [r[3] for r in contiguous[-5:]]
         return (prices,activity) if include_activity else prices
+
+    def native_rows(self,authority,now,*,limit=8):
+        from paper_trading.native_currency import NativeInputError,decimal
+        with authority.executor.transaction(write=False) as db:
+            epoch,plan=authority.executor.epoch(db)
+            if epoch!=authority.epoch_sha:raise NativeInputError("native_epoch_changed")
+            held=[m for m, in db.execute("SELECT market FROM native_positions WHERE units>0 ORDER BY market")]
+            balances={(v,c):decimal(a) for v,c,a in db.execute("SELECT venue,currency,amount FROM native_cash")}
+            from paper_trading import usd139
+            single=usd139.enabled(plan)
+            if single:
+                for pair in (("kraken","EUR"),("mexc","USDT"),("gate","USDT"),("kraken","USDT")):
+                    balances[pair]=balances.get(usd139.USD,D(0))
+            funded={pair for pair,amount in balances.items() if amount>0}
+            owner_wallet=single and getattr(authority,"operational",False) and getattr(authority,"scope",None)=="owner"
+            if owner_wallet:
+                funded={p for p in funded if usd139.entry_allowed(plan,p[1])}
+            if getattr(authority,"operational",False):
+                # Even the smallest positive order needs more than the minimum fee.
+                funded={p for p in funded if balances[p]>D(str(plan.get("fee_minima",{}).get(p[1],0)))}
+        def cash_short(row):
+            pair=(row["venue"],row["quote"])
+            minimum=max(D(str(row.get("min_quote") or 0)),
+                        D(str(row.get("min_quantity") or 0))*D(str(row.get("ask") or 0)))
+            fee=D(str(plan.get("fee_minima",{}).get(pair[1],0)))
+            return balances.get(pair,D(0)) < minimum+fee
+        catalog=self.engine.universe
+        rows={k:catalog.lookup(k,now) for k in held}
+        operational=getattr(authority,"operational",False)
+        if operational and hasattr(catalog,"native_reference"):
+            for k,r in rows.items():
+                if not r or not r.get("manual_available"):rows[k]=catalog.native_reference(k,now)
+        if operational:
+            from paper_trading.forward_capture import due_native_symbols
+            priority=due_native_symbols(authority.directory/"forward-model-native-v94.sqlite3",now,limit=4)
+            self.native_deadlines=frozenset(priority)
+            if now>=self.native_focus_until:
+                pool=catalog.shortlist(now,limit=12,funded=funded)+catalog.research_rotation(now,limit=6,funded=funded)
+                pool=[r for r in pool if r.get("manual_available") and self.native_cooldown.get(r["market_key"],0)<=now]
+                # Prefer actual liquidity instead of rotating illiquid books
+                # every scan. Pin for at least one entry and exit window.
+                pool=sorted(pool,key=lambda r:-(r.get("quote_volume_24h") or 0))
+                self.native_focus=tuple(r["market_key"] for r in pool[:2])
+                self.native_focus_until=now+660
+            retries=[k for k,t in self.native_retry.items() if t>now][:2]
+            # Held positions and prospective deadlines remain first, then
+            # two pending forecasts. Leave capacity for fresh markets.
+            alternates=[k for k,end in getattr(self,"native_cash_routes",{}).items() if end>now][:2]
+            for k in dict.fromkeys(priority+alternates+retries):
+                r=catalog.lookup(k,now)
+                if r and r.get("manual_available") and ((r.get("venue"),r.get("quote")) in funded or k in priority) and (k in priority or self.native_cooldown.get(k,0)<=now):
+                    rows.setdefault(k,r)
+        followup=set()
+        if operational:
+            if getattr(authority,"scope",None)=="owner":
+                from backend.native_quantum import returned_market
+                returned=returned_market(authority,now,self.native_last_evaluated)
+                if returned:
+                    k,received=returned
+                    r=catalog.lookup(k,now)
+                    if (k not in held and r and r.get("manual_available") is True
+                            and (r["venue"],r["quote"]) in funded
+                            and self.native_cooldown.get(k,0)<=now and not cash_short(r)):
+                        rows[k]=dict(r,readout_followup=received)
+                        followup.add(k)
+                # Keep capacity for venue rotation and give open orders priority.
+                slots=min(2,limit-len(rows)-len(funded))
+                for r in owner_rotation(catalog,now,funded,rows,self.native_last_evaluated,
+                                        self.native_cooldown,cash_short,slots):
+                    rows[r["market_key"]]=r
+                from paper_trading.native_discovery import ClosingWatch,discover
+                if not hasattr(self,"native_closing_watch"):
+                    self.native_closing_watch=ClosingWatch()
+                # A rotation on each funded venue remains available. Spend up
+                # to two spare slots on rising liquid markets across the catalog.
+                occupied={r["venue"] for r in rows.values() if r}
+                reserved=len({v for v,c in funded}-occupied)
+                for r in discover(catalog,now,funded,rows,self.native_last_evaluated,
+                                  self.native_cooldown,cash_short,min(2,limit-len(rows)-reserved),self.native_closing_watch,
+                                  research_root=authority.directory):
+                    rows[r["market_key"]]=r
+            # Allocate an exploration slot to each funded venue if capacity
+            # permits. Prefer the least recently completed evaluation among
+            # the already screened liquid candidates. Never skip held assets.
+            pairs=sorted(funded)
+            if getattr(authority,"scope",None)=="owner":
+                # Visit each exchange before allocating additional quote currencies.
+                groups={v:[p for p in pairs if p[0]==v] for v in sorted({p[0] for p in pairs})}
+                pairs=[p for group in zip_longest(*groups.values()) for p in group if p]
+            for pair in pairs:
+                # Keep an explicit exploration path even when a short-term
+                # ticker movement has already produced a shortlist. A prior
+                # below-cost observation is not a forecast of the next bar.
+                pool=catalog.shortlist(now,limit=20,funded={pair})
+                pool+=catalog.research_rotation(now,limit=8,funded={pair})
+                pool=list({r["market_key"]:r for r in pool}.values())
+                pool=[r for r in pool if r.get("manual_available")
+                      and r["market_key"] not in rows
+                      and self.native_cooldown.get(r["market_key"],0)<=now]
+                if pool:
+                    deferred=getattr(self,"native_below_fee",{})
+                    r=min(pool,key=lambda r:(cash_short(r),
+                          deferred.get(r["market_key"])==int(now//300)*300,
+                          self.native_last_evaluated.get(r["market_key"],0)))
+                    rows[r["market_key"]]=r
+            for k in self.native_focus:
+                r=catalog.lookup(k,now)
+                if r and r.get("manual_available") and ((r.get("venue"),r.get("quote")) in funded or k in priority) and self.native_cooldown.get(k,0)<=now:
+                    rows.setdefault(k,r)
+        for r in (catalog.shortlist(now,limit=12,funded=funded)
+                    if operational else catalog.shortlist(now,limit=50)):
+            if (r.get("venue"),r.get("quote")) in funded and r.get("manual_available") is True and (not operational or self.native_cooldown.get(r["market_key"],0)<=now):
+                rows.setdefault(r["market_key"],r)
+        if getattr(authority,"operational",False):
+            for r in catalog.research_rotation(now,limit=4,funded=funded):
+                if self.native_cooldown.get(r["market_key"],0)<=now:rows.setdefault(r["market_key"],r)
+        if operational:
+            # Keep held inventory and due observations first. Reassign vacant
+            # entry slots to markets whose local wallet covers the quoted floor.
+            pinned=set(held)|set(priority)
+            rows={k:r for k,r in rows.items() if k in pinned or
+                  (r and (r.get("venue"),r.get("quote")) in funded and not cash_short(r))}
+        if operational:
+            from paper_trading.native_iex import eligible,history
+            stocks=eligible(authority,now)
+            spot=spot124.eligible(authority,now)
+            # Never displace a holding or a due follow-up. Exchange identity
+            # stays on the instrument, only USD purchasing power is shared.
+            rows={k:v for k,v in rows.items() if not k.startswith("alpaca_iex:")}
+            first={k:(stocks.get(k) if k.startswith("alpaca_iex:") else rows.get(k)) for k in held}
+            for k in held+list(priority):
+                if k in spot:first[k]=spot[k]
+            first.update({k:v for k,v in rows.items() if k in priority and k not in first})
+            for k in priority:
+                if k in stocks:first[k]=stocks[k]
+            if balances.get(("kraken","USD"),D(0))>0:
+                cash=balances["kraken","USD"]
+                skipped=getattr(self,"native_negative_fx",{})
+                liquid=[k for k,r in spot.items() if k not in first
+                    and skipped.get(k)!=int(now//300)*300
+                    and self.native_cooldown.get(k,0)<=now
+                    and D(r["min_quantity"])*D(r["ask"])<cash
+                    and spot124.history(r["venue"],r["market_id"],now)]
+                liquid.sort(key=lambda k:(k not in self.native_retry,self.native_last_evaluated.get(k,0),k))
+                add_rotation(first,spot,liquid,2)
+                choices=[k for k in stocks if stocks[k].get("entry_enabled",True) and k not in first and self.native_cooldown.get(k,0)<=now
+                         and history(stocks[k]["market_id"],now) and now<stocks[k]["session_end"]-900]
+                from backend.alpaca_paper99 import recent_ask
+                def affordable(k):
+                    ask=recent_ask(stocks[k]["market_id"],now)
+                    if ask is None:return True
+                    from paper_trading.native_signal_pipeline import policy_for
+                    policy=policy_for(plan,stocks[k],None,now,operational=True)
+                    gross=ask*(1+policy.slippage)
+                    return gross+max(policy.minimum,gross*policy.fraction)<=cash
+                choices=[k for k in choices if affordable(k)]
+                choices.sort(key=lambda k:(k not in self.native_retry,self.native_last_evaluated.get(k,0),k))
+                if choices and owner_wallet:
+                    from agents.issuer34 import rotate
+                    rotate(first,stocks,choices,getattr(self.engine,"registry",None),self.native_retry,
+                           self.native_last_evaluated,now,add_rotation)
+                else:add_rotation(first,stocks,choices,2)
+            if ("kraken","EUR") in funded:
+                for k,r in rows.items():
+                    if r and r.get("quote")=="EUR" and k not in first:
+                        first[k]=r
+                        break
+            rows={**first,**{k:v for k,v in rows.items() if k not in first}}
+            from paper_trading import native_eur124 as eur
+            if eur.KEY[1] in rows and eur.KEY[1] not in held:
+                with authority.executor.transaction(write=False) as db:
+                    if single or eur.receipt(db):rows.pop(eur.KEY[1])
+            if single:rows.pop("kraken:USDTZUSD",None)
+            if owner_wallet:
+                # A watchlist, a pending forecast or a catalogue fallback must not
+                # turn a legacy conversion route into a new entry candidate.
+                rows={key:r for key,r in rows.items() if key in held or
+                      (r and usd139.entry_allowed(plan,r.get("quote")))}
+            from paper_trading.network141 import prioritize
+            rows=prioritize(rows,pinned|followup|set(retries)|set(alternates)|set(getattr(self,"native_below_fee",{})),
+                            getattr(catalog,"_native_depth_cache",{}),now)
+            protected=pinned|followup|set(retries)|set(alternates)|set(stocks)|set(spot)
+            # A changed book can rescue an entry. Recheck such cases, but let
+            # unseen research through first instead of hitting it every tick.
+            if getattr(authority,"scope",None)=="owner":
+                last=self.native_last_evaluated
+                bar=int(now//300)*300
+                rows={k:rows[k] for k in sorted(rows,key=lambda k:
+                      k not in protected and last.get(k,-1)>=max(bar,now-60))}
+            rows=prioritize_fresh(rows,protected,getattr(self,"native_below_fee",{}),now)
+            # Research never displaces an exit. Keep alternate settlement and entry
+            # deadlines in their precomputed order even across venue selectors.
+            rows={k:rows[k] for k in dict.fromkeys([*held,*priority,*rows]) if k in rows}
+            rows={k:dict(row,forward_deadline=True) if k in priority and row else row
+                  for k,row in rows.items()}
+        return dict(list(rows.items())[:limit])
+
+    def native_rehearsal_cycle(self, authority, *, signal_cycle, news_fresh, execute=False, limit=8):
+        """One bounded native cycle on the isolated account ledger."""
+        from pathlib import Path
+        from paper_trading.native_epoch_authorization import NativeRehearsalAuthority
+        from paper_trading.native_currency import NativeInputError, decimal
+        if not isinstance(authority,NativeRehearsalAuthority) or Path(self.engine.directory).resolve()!=authority.directory:
+            raise NativeInputError("native_isolated_engine_required")
+        if type(limit) is not int or not 1<=limit<=SECONDARY_LIMIT or type(execute) is not bool or type(news_fresh) is not bool:
+            raise NativeInputError("native_cycle_budget")
+        old=getattr(self,"thread",None)
+        owner=getattr(self.engine,"_worker",None)
+        if (old is not None and old.is_alive()) or (owner is not None and owner.is_alive() and owner is not threading.current_thread()):
+            raise NativeInputError("native_legacy_worker_active")
+        now=authority.clock()
+        expired=authority.executor.observe_expired()
+        operational=getattr(authority,"operational",False)
+        pinned=getattr(self,"native_committee_rows",None)
+        rows=pinned[1] if operational and pinned and pinned[0]==str(signal_cycle) else self.native_rows(authority,now,limit=limit)
+        epoch=authority.epoch_sha
+        results=[]
+        watch=getattr(self.engine,"owner_exit_watch",None) if operational and execute else None
+        visited=set()
+        interrupted="cycle_capacity"
+        for key,row in list(rows.items())[:limit]:
+            if self.stop.is_set():
+                interrupted="stopping"
+                break
+            if watch:
+                fill=watch.pulse()
+                if fill:
+                    results.append(fill)
+                    interrupted="protective_exit"
+                    break
+            visited.add(key)
+            if not row or row.get("market_key")!=key or row.get("venue") not in SUPPORTED or row.get("quote") not in ("USD","USDT","EUR") or row.get("manual_available") is not True:
+                results.append(dict(market=key,status="native_catalog_unavailable"))
+                continue
+            begin=time.monotonic()
+            try:
+                result=self.native_rehearsal_step(authority,row,signal_cycle=signal_cycle,news_fresh=news_fresh,execute=execute)
+            except NativeInputError as exc:
+                if exc.reason not in {"native_conversion_stale","native_conversion_identity","native_catalog_identity","native_catalog_stale","native_market_not_executable","native_bars_invalid","insufficient_consecutive_bars","native_bars_stale","missing_usdt_usd","missing_depth","stale","native_stale","provider_depth_missing","provider_depth_invalid","future_timestamp","native_quote_expired","native_quote_expired_or_used","native_signal_stale","native_requote","native_depth_consumed_or_insufficient_l2","emergency_stop","snapshot_unavailable","snapshot_rate_limit","snapshot_timestamp","snapshot_subscription","snapshot_checksum","snapshot_identity","native_book_regression"}:raise
+                result=dict(status="native_market_unavailable",reason=exc.reason)
+            except (OSError,ValueError,TypeError,KeyError,sqlite3.Error) as exc:
+                # Persist the failing code location without serializing provider payloads.
+                frame = exc.__traceback__
+                while frame.tb_next is not None:
+                    frame = frame.tb_next
+                result = dict(status="native_market_unavailable", reason=type(exc).__name__,
+                              error_module=frame.tb_frame.f_globals.get("__name__"),
+                              error_function=frame.tb_frame.f_code.co_name, error_line=frame.tb_lineno)
+            if operational:
+                from paper_trading.network141 import profile
+                if row.get("issuer_review34") and key.startswith("alpaca_iex:"):
+                    result["issuer_review34"]=row["issuer_review34"]
+                result["step_ms"]=round((time.monotonic()-begin)*1000,2)
+                result["network141"]=profile(row["venue"])
+                status=result.get("status")
+                if watch and status=="native_rehearsal_fill":watch.track(signal_cycle)
+                if not hasattr(self,"native_below_fee"):self.native_below_fee={}
+                stamp=below_fee_bar(result,now)
+                if stamp is not None:self.native_below_fee[key]=stamp
+                else:self.native_below_fee.pop(key,None)
+                if row["venue"] in spot124.SOURCES:
+                    if not hasattr(self,"native_negative_fx"):self.native_negative_fx={}
+                    self.native_negative_fx[key]=stamp if stamp is not None else negative_fx_bar(result,now)
+                if result.get("reason")=="entry_venue_cash_below_minimum" and hasattr(self.engine.universe,"alternate_native_routes"):
+                    routes=self.engine.universe.alternate_native_routes(row["base"],row["venue"],now)
+                    for route in routes:
+                        self.native_cash_routes[route["market_key"]]=now+90
+                if status=="native_forecast_wait":
+                    # Retain this market until the result is available, but
+                    # never reuse an old execution book.
+                    if key not in self.native_retry:self.native_retry[key]=now+90
+                else:
+                    self.native_retry.pop(key,None)
+                    self.native_last_evaluated[key]=now
+                if "discovery_ratio" in row:
+                    result["discovery_ratio"]=row["discovery_ratio"]
+                    if "previous_move_bps" in row:
+                        result["previous_move_bps"]=row["previous_move_bps"]
+                if "readout_followup" in row:
+                    result["readout_followup"]=row["readout_followup"]
+                if getattr(authority,"scope",None)=="owner":
+                    from backend.quant_context import consult
+                    quant=row.get("quant_research") or consult(authority.directory,row,now)
+                    if quant:
+                        result["quant_research"]=quant
+                from paper_trading.native_discovery import cool_down
+                if not hasattr(self,"native_book_failures"):self.native_book_failures={}
+                wait=cool_down(self.native_book_failures,key,now,result)
+                if wait:self.native_cooldown[key]=now+wait
+                elif status!="native_market_unavailable":self.native_cooldown.pop(key,None)
+            results.append(dict(market=key,**result))
+        if operational:
+            self.native_below_fee={k:t for k,t in getattr(self,"native_below_fee",{}).items() if t==int(now//300)*300}
+            self.native_retry={k:t for k,t in self.native_retry.items() if t>now}
+            self.native_cash_routes={k:t for k,t in getattr(self,"native_cash_routes",{}).items() if t>now}
+            self.native_cooldown={k:t for k,t in self.native_cooldown.items() if t>now}
+            self.native_book_failures={k:v for k,v in getattr(self,"native_book_failures",{}).items() if now-v[0]<3600}
+            self.native_last_evaluated={k:t for k,t in self.native_last_evaluated.items() if now-t<86400}
+        return dict(kind="native_rehearsal_cycle",epoch_sha256=epoch,account_scope=authority.scope,
+                    signal_cycle=str(signal_cycle),started_at=now,finished_at=authority.clock(),
+                    expired_observed=expired,execute=execute,results=results,candidates=len(rows),
+                    not_evaluated=[dict(market=k,reason=interrupted) for k in rows if k not in visited])
+
+    def native_rehearsal_step(self, authority, row, *, signal_cycle, news_fresh, marks=None,
+                              usdt_usd=None, execute=False, depth_marks=None):
+        """Use this scanner's real bar source in an isolated native epoch."""
+        from paper_trading.native_l2_depth88 import fetch_l2
+        from paper_trading.native_signal_pipeline import run_native_signal
+        if getattr(authority,"operational",False):
+            with authority.executor.transaction(write=False) as db:
+                held=db.execute("SELECT units FROM native_positions WHERE venue=? AND market=?",
+                                (row["venue"],row["market_key"])).fetchone()
+                from paper_trading import usd139
+                balance=db.execute("SELECT amount FROM native_cash WHERE venue='kraken' AND currency='USD'").fetchone() if usd139.active(db) else db.execute("SELECT amount FROM native_cash WHERE venue=? AND currency=?",
+                                   (settlement_venue(row["venue"],row["quote"]),row["quote"])).fetchone()
+            from decimal import Decimal
+            cash=Decimal(balance[0]) if balance else Decimal(0)
+            if not (held and held[0]) and cash<=Decimal(str(row["min_quote"])):
+                return {"status":"native_no_feasible_order","reason":"entry_venue_cash_below_minimum",
+                        "venue_cash":str(cash)}
+        try:
+            batch=getattr(self,"native_history_batch",None)
+            if (getattr(authority,"operational",False) and execute and batch
+                    and batch[0]==str(signal_cycle) and row["market_key"] in batch[1]):
+                data=batch[1][row["market_key"]]
+                if not data:
+                    if not (held and held[0]):return dict(status="native_market_unavailable",reason="history_unavailable")
+                    bars,activity=[],[]
+                else:bars,activity=data
+            else:
+                bars,activity=self.bars(row,include_activity=True)
+        except (OSError,ValueError,sqlite3.Error):
+            # A failing history endpoint must not prevent pricing a held lot on L2.
+            if not (getattr(authority,"operational",False) and execute and held and held[0]):raise
+            bars,activity=[],[]
+        if marks is None:
+            from paper_trading.native_market_context import market_context
+            row,depth,marks,usdt_usd,depth_marks=market_context(authority,self.engine.universe,row)
+        else:
+            depth=fetch_l2(row,clock=authority.clock)
+        if getattr(authority,"operational",False):
+            from learning.hybrid_tournament_v93 import capture
+            from learning.hybrid_tournament_v93 import quote as shadow_quote
+            at=authority.clock()
+            fx=shadow_quote(usdt_usd.book,at) if usdt_usd is not None and row["quote"]=="USDT" else None
+            if bars:capture(getattr(self.engine,"hybrid_research",None),row,bars,depth,
+                    self.engine.registry,signal_cycle,at,fx=fx)
+        result=run_native_signal(authority,row,bars,depth,registry=self.engine.registry,
+                                 signal_cycle=signal_cycle,news_fresh=news_fresh,marks=marks,
+                                 usdt_usd=usdt_usd,traded=activity,execute=execute,depth_marks=depth_marks)
+        if getattr(authority,"operational",False) and getattr(depth,"proof",None):
+            result["depth_source"]=depth.proof.get("source")
+        if getattr(authority,"operational",False) and row["quote"] in ("USDT","EUR"):
+            from paper_trading.native_eur124 import cross
+            fx_quote=cross(row["quote"],marks,usdt_usd)
+            if fx_quote is not None:
+                result["conversion_age_s"]=round(at-min(fx_quote.book.bid_at,fx_quote.book.ask_at),3)
+        if bars and getattr(authority,"operational",False):
+            observer=getattr(self.engine,"native_shadow",None)
+            if execute:
+                from learning.discard_followup import eligible,entry
+                if eligible(result):
+                    stamp=authority.clock()
+                    try:
+                        result["discard_probe"]=entry(row,depth,result,stamp)
+                        from strategies.intraday import capture as capture_intraday
+                        probe=result["discard_probe"]
+                        probe["intraday"]=capture_intraday(row,bars,depth,probe,stamp)
+                        if row["venue"] in ("dukascopy","alpaca_iex"):
+                            from strategies.market_terms import capture as broker_trial
+                            try:
+                                lot=broker_trial(row,bars,depth,probe,stamp)
+                                if lot:
+                                    probe["market129"]=lot
+                            except (ValueError,TypeError,KeyError,IndexError,ArithmeticError) as fault:
+                                probe["lot_error"]=type(fault).__name__
+                        from strategies.cost_edge import capture as capture_costs
+                        try:
+                            compare=capture_costs(row,bars,depth,probe,stamp)
+                            if compare:
+                                probe["cost128"]=compare
+                        except (ValueError,TypeError,KeyError,IndexError,ArithmeticError) as fault:
+                            probe["cost_error"]=type(fault).__name__
+                    except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+                        result["discard_probe"]={"at":stamp,"error":type(exc).__name__}
+            if execute:
+                from learning.quote_forecast138 import observe as quote_projection
+                paired = quote_projection(bars, depth, result, authority.clock())
+                if paired:
+                    result["quote_forecast138"] = paired
+            if observer and execute:
+                observer.submit(str(signal_cycle),row,bars,depth,at,authority.clock(),result)
+            from learning.hybrid_tournament_v93 import observe_result
+            observe_result(getattr(self.engine,"hybrid_research",None),row,bars,signal_cycle,result,authority.clock())
+        return result
 
     def sample(self, row):
         key = row["market_key"]
@@ -348,7 +864,12 @@ class UniverseStrategy:
             RuntimeError,
             Denied,
         ) as exc:
-            return key, dict(error=type(exc).__name__ + ": " + str(exc)[:100])
+            result=dict(error=type(exc).__name__ + ": " + str(exc)[:100])
+            from paper_trading.valuation_marks import StaleValuationInput
+            if isinstance(exc,StaleValuationInput) and exc.failures:
+                result["quote_failures"]=dict(exc.failures)
+                result["native_fresh"]=exc.native_fresh
+            return key,result
 
     def step(self, *, urgent=False):
         engine = self.engine
@@ -391,7 +912,8 @@ class UniverseStrategy:
         with ThreadPoolExecutor(max_workers=4) as pool:
             samples = dict(pool.map(self.sample, [by_key[k] for k in keys]))
         reports = {
-            k: dict(status="sin_datos", reason=v["error"])
+            k: dict(status="sin_datos", reason=v["error"],
+                    **({a:v[a] for a in ("quote_failures","native_fresh") if a in v}))
             for k, v in samples.items()
             if "error" in v
         }
@@ -1000,6 +1522,8 @@ class UniverseStrategy:
             limits=campaign_limits.allowance(state.get("campaign_exposure"),row["base"],row["venue"])
             if limits:cash=min(D(str(cash)),D(limits["permitted_cents"])/100)
         risk = state.get("aggregate_risk") or {}
+        if side=="buy" and risk.get("recovery_cash_cap_minor") is not None:
+            cash=min(D(str(cash)),D(risk["recovery_cash_cap_minor"])/100)
         if side == "buy" and "spendable_chf" in risk and not getattr(self.engine, "autonomous_paper", False):
             cash = min(D(str(cash)), D(str(risk["spendable_chf"])))
         if regime and regime.get("budget_mode") and regime.get("cap_pct") is not None:
@@ -1410,10 +1934,13 @@ class UniverseStrategy:
                 if revision is not None:
                     opportunity_recovery.record_outcome(db,request_id,decision,failed_at,
                         opportunity_recovery.denial_state(exc),exc.reason)
+                # The wallet refused the stale weekly approval. The next pass must screen
+                # the same bar again and obtain a fresh committee and risk decision.
+                attempt_state = "pending" if isinstance(exc, weekly_budget.PolicyChanged) else "rejected"
                 db.execute(
-                    """UPDATE attempts SET status='rejected',receipt=?
+                    """UPDATE attempts SET status=?,receipt=?
                        WHERE id=? AND status='pending' AND receipt=?""",
-                    (json.dumps(dict(proof, execution_rejection=dict(at=failed_at, reason=exc.reason))),
+                    (attempt_state, json.dumps(dict(proof, execution_rejection=dict(at=failed_at, reason=exc.reason))),
                      request_id, encoded),
                 )
             raise

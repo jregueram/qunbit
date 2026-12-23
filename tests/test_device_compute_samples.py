@@ -47,6 +47,37 @@ class DeviceSamples(unittest.TestCase):
         self.assertIsNone(rows["server"]["paper"]["last"])
         self.assertEqual(rows["pad"]["ms"],0)
 
+    def test_controls_require_owner_proposal_and_timely_receipt_and_ignore_replay(self):
+        with closing(sqlite3.connect(self.d / "qwen-final.sqlite3")) as db, db:
+            db.execute("CREATE TABLE decision_history (id TEXT, at REAL, body TEXT)")
+            def append(body):
+                return db.execute("INSERT INTO decision_history VALUES(NULL,?,?)",
+                                  (900, json.dumps(body))).lastrowid
+            def proposal(owner, digest):
+                return append({"pretrade_required": {"owner": owner, "request_id": "request-" + digest,
+                               "compute_policy": "hp-specialists-on-demand-v1", "digest": digest}})
+            def decision(seq, digest, end, **extra):
+                receipt = dict(seq=seq, policy="hp-specialists-on-demand-v1", hp_opinion="PASS",
+                               status="timely", started=end - .019, finished=end, expires=end + 3,
+                               proposal_hash=digest, request_id="request-" + digest,
+                               routing_evidence={"native_only": True, "observed": 0})
+                append({"pretrade_consensus": dict(receipt, **extra)})
+            own, foreign = proposal("one", "own"), proposal("two", "other")
+            old, future = proposal("one", "old"), proposal("one", "future")
+            decision(old, "old", 700)
+            decision(own, "own", 900)
+            decision(own, "own", 980)
+            decision(foreign, "other", 950)
+            decision(future, "future", 1020)
+            bad = proposal("one", "wrong")
+            decision(bad, "wrong", 970, request_id="different")
+            decision(bad, "wrong", 971, proposal_hash="different")
+            decision(bad, "wrong", 972, expires=971)
+        server = self.report()["server"]
+        self.assertEqual(server["controls"], {"window_count": 1, "last": dict(seq=own, finished=900,
+                         duration_ms=19, opinion="PASS", native_only=True, observed=0)})
+        self.assertEqual(server["paper"], {"window_count": 0, "last": None})
+
     def test_general_verifies_results_and_scopes_owner_and_clock(self):
         payload = dict(instrument="BTC",source=public.SOURCE,end=599,returns_bp=[1,5])
         good = public.summarize(payload["returns_bp"])

@@ -501,14 +501,13 @@ def quandela_status(adapter, private, clock):
     return tick(private.parent, observe(private, row, clock()), clock)
 
 
+from engines.quantum.observer_health import atomic_json, note, settle_market, publish_watch
+
+
 def publish(directory, rows):
     payload = {"mode": "shadow", "updated_at": stamp(time.time()), "providers": rows}
     path = directory / STATUS_FILE
-    temp = path.with_suffix(".tmp")
-    temp.write_text(
-        json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8"
-    )
-    os.replace(temp, path)
+    atomic_json(path, payload)
     return payload
 
 
@@ -688,7 +687,8 @@ def run(directory, providers, *, watch=False, clock=time.time):
 
     def current_input(key, at):
         try:
-            return any(p.key == key for p in proposals(directory, at) if not p.weekly)
+            from engines.quantum.market_pool import supplemental_offers
+            return any(p.key == key for p in (*proposals(directory, at), *supplemental_offers(directory, at)) if not p.weekly)
         except sqlite3.Error, OSError, KeyError, TypeError, ValueError, ArithmeticError:
             return None
 
@@ -727,6 +727,13 @@ def run(directory, providers, *, watch=False, clock=time.time):
     def gate_worker(name, adapter, offered, index):
         from engines.quantum.provider_worker import tick
 
+        ordinary_offers = offered
+        if name == "Open Quantum":
+            # The adapter requires Spark-only funds, a current quote and public-circuit consent.
+            from engines.quantum.market_pool import supplemental_offers
+            def offered():
+                return [*ordinary_offers(), *supplemental_offers(directory, clock())]
+
         # A previous shadow submission must still be reconciled, including after a policy change.
         with closing(readonly(private / "evidence.sqlite3")) as db:
             legacy = db.execute(
@@ -749,7 +756,13 @@ def run(directory, providers, *, watch=False, clock=time.time):
         result = advance(private, name, adapter, offered, clock, index, current_input=current_input)
         return dict(result, scope="study_only", order_authority=False)
 
-    with exclusive(private), ThreadPoolExecutor(max_workers=len(providers)) as pool:
+    # Keep account checks, sampling and research receipts off the operational dispatch threads.
+    from engines.quantum.expansion_worker import cycle as market_cycle
+    market_future = None
+    market_started = None
+    market_stale = False
+    next_market_tick = 0.0
+    with exclusive(private), ThreadPoolExecutor(max_workers=len(providers) + int(watch)) as pool:
         journal(private)
         pending = {}
         due = dict.fromkeys(providers, time.monotonic())
@@ -778,6 +791,18 @@ def run(directory, providers, *, watch=False, clock=time.time):
                     return cache[0]
 
             current = time.monotonic()
+            if watch and market_future is not None and market_future.done():
+                settle_market(directory, market_future, clock)
+                market_future = None
+                next_market_tick = current + 60
+            elif watch and market_future is not None and market_started is not None and current - market_started >= 300 and not market_stale:
+                note(directory, 'market', 'busy_over_300s', clock=clock)
+                market_stale = True
+            if watch and market_future is None and current >= next_market_tick:
+                market_future = pool.submit(market_cycle, directory)
+                market_started = current
+                market_stale = False
+                note(directory, 'market', 'running', clock=clock)
             for index, (name, adapter) in enumerate(providers.items()):
                 if name in pending or due[name] > current:
                     continue
@@ -818,9 +843,9 @@ def run(directory, providers, *, watch=False, clock=time.time):
                     due[name] = time.monotonic() + poll_delay(rows[name], clock())
                     changed = True
             if changed or time.monotonic() >= heartbeat:
-                payload = publish(directory, list(rows.values()))
                 if not watch:
-                    return payload
+                    return publish(directory, list(rows.values()))
+                publish_watch(directory, list(rows.values()), publish, clock)
                 heartbeat = time.monotonic() + 60
 
 

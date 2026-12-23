@@ -105,7 +105,13 @@ class PeerObservations(unittest.TestCase):
         response = tablet.post("/api/register",headers={"Origin":settings.origin},
                                json={"email":"same@sample.test","password":secrets.token_urlsafe(32)})
         self.assertEqual(response.status_code,200)
-        task = post(tablet,self.claim).json["task"]
+        # New HTTP claims must never disclose a decision. Recreate an
+        # outstanding lease issued before the upgrade to check its telemetry.
+        self.assertEqual(post(tablet,self.claim).json, {"task":None})
+        with closing(sqlite3.connect(self.d/"qwen-devices.sqlite3")) as db:
+            [(owner,)] = db.execute("SELECT owner FROM devices WHERE device='tablet' AND last_seen=125").fetchall()
+        task = peer.request(self.d,owner,self.claim,125.)["task"]
+        self.assertIsNotNone(task)
         packet=dict(self.packet,task_id=task["id"],token=task["token"],inference_ms=1)
         self.assertEqual(post(stranger,packet).status_code,401)
         self.assertEqual(post(tablet,dict(packet,device_id="other")).status_code,403)

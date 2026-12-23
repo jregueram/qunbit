@@ -19,6 +19,10 @@ class OpenPlanUnavailable(BudgetUnavailable):
     pass
 
 
+class ReserveProtected(BudgetUnavailable):
+    """The verified free balance cannot cover the research ceiling and reserve."""
+
+
 def build_circuit(spec):
     from qiskit import QuantumCircuit
     from qiskit.circuit.library import DiagonalGate
@@ -171,6 +175,29 @@ class IBMOpen:
         self.circuits = None
         self.compiled_at = 0.0
 
+    def prefer_alternate(self, previous):
+        """Diversify shadow batches only within the same verified Open Plan."""
+        if self.circuits is not None or previous != self.backend.name:
+            return
+        try:
+            limit = self.backend.status().pending_jobs + 3
+            options = []
+            for device in self.service.backends(instance=self.instance, simulator=False,
+                                                operational=True, min_num_qubits=3):
+                if (device.name == previous or device.is_mock or
+                        device.configuration().simulator):
+                    continue
+                state = device.status()
+                if state.operational and 0 <= state.pending_jobs <= limit:
+                    options.append((state.pending_jobs, device.name, device))
+        except Exception:
+            # Optional discovery cannot change the active instance or force a retry.
+            options = []
+        if self.service.active_instance() != self.instance:
+            raise OpenPlanUnavailable("Instancia de IBM sin verificar.")
+        if options:
+            self.backend = min(options, key=lambda x: x[:2])[2]
+
     def remaining(self):
         usage = self.service.usage()
         if self.service.active_instance() != self.instance:
@@ -200,7 +227,7 @@ class IBMOpen:
             raise ValueError("Trabajo de otra instancia.")
         return job.metrics().get("usage", {}).get("qpu_charge_time_seconds")
 
-    def submit(self, tag, specs):
+    def submit(self, tag, specs, *, reserve_seconds=0):
         from qiskit_ibm_runtime import SamplerV2
 
         remaining = self.remaining()
@@ -218,6 +245,9 @@ class IBMOpen:
                 "environment": {"job_tags": [tag]},
             },
         )
+        if reserve_seconds:
+            if self.remaining() < MAX_SECONDS + reserve_seconds:
+                raise ReserveProtected("La reserva de uso gratuito tiene prioridad.")
         job = sampler.run(batch, shots=SHOTS)
         return job.job_id(), self.backend.name
 

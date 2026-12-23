@@ -1,3 +1,27 @@
+# Qunbit · motor paper 2026.12.23.39
+
+El servidor de esta rama utiliza una sola autoridad de cartera simulada. Las referencias nuevas son USD y USDT. La documentación heredada más abajo conserva el contexto de la versión anterior. Para esta entrega se usa la pasarela privada de Tailscale. Los módulos compartidos de la pasarela HTTP se ejecutan localmente.
+
+## Preparar una copia de desarrollo
+
+1. Utilizar Python 3.14 en un entorno virtual vacío. Instalar las dependencias fijadas por el proyecto con `uv sync --frozen`. Los componentes opcionales para escritorio y QPU se instalan por separado según el equipo.
+2. Con Node.js 22 a 26 instalar las dependencias de la pasarela local con `npm ci --prefix infrastructure/render/gateway --ignore-scripts --no-audit --no-fund`. La ruta conserva su nombre histórico.
+3. Aprovisionar en privado el origen HTTPS de MagicDNS de cada instalación en `config/public-origin.txt`. El marcador de la copia pública es deliberadamente inválido. No publicar el origen del propietario, certificados, credenciales, registros de dispositivos, bases de datos ni almacenes de firma.
+4. Para las pruebas instalar pytest en el entorno de desarrollo y ejecutar `python -m pytest tests/test_signal39.py tests/test_flags39.py tests/test_tailnet_bridge.py`. Las pruebas emplean datos sintéticos y la pasarela de prueba usa la interfaz local. No iniciar una segunda instancia sobre una cartera activa.
+5. El distribuidor Android utiliza la plataforma 35 y la identidad de firma original. iOS requiere una instalación local de Xcode y su propia firma. Los entornos, modelos locales y el archivo de preservación histórica del puente híbrido se aprovisionan por separado. La reextracción de esa copia histórica necesita el manifiesto original y el archivo privado.
+
+## Cambios
+
+La predicción inicial conserva la señal técnica de espera. Un cambio de exposición requiere un objetivo explícito, controles de riesgo y autorización independiente. Una pérdida neta confirmada por el libro admite una salida protectora ante ausencia o espera agotada del comité. Mantiene el veto explícito, la parada del motor y las comprobaciones de mercado, vigencia y ejecución.
+
+Los especialistas 23 y 34 pueden responder a las preguntas compatibles mediante una lectura booleana. La verificación conserva la respuesta original y admite los registros históricos. Los experimentos en sombra carecen de autoridad de ejecución.
+
+En `scripts/zbook` se incluye la configuración opcional del equipo Windows. El plan de energía se consulta con `Power.ps1 -Mode Check`. `Apply` conserva los valores anteriores y `Restore` permite volver a ellos. El ajuste avanzado opcional requiere permisos de Windows. El supervisor y su módulo de rendimiento se instalan juntos en la carpeta local `.tools/qunbit-ollama-supervisor`. Solo se solicitan preferencias de ejecución para los procesos identificados. Mantener libres las rejillas de ventilación y respetar las protecciones de temperatura y batería.
+
+La superación de los ensayos técnicos no acredita beneficios económicos.
+
+---
+
 # Qunbit 1.1 beta
 
 Qunbit compara mercados y opera una cartera paper valorada en CHF. Windows y Android comparten interfaz, logotipo lima, sesión por correo y cartera. **Mercados** permite buscar instrumentos por nombre o símbolo y consultar su procedencia. **Resultados acumulados** muestra configuraciones analizadas, decisiones, compras, ventas y beneficio o pérdida después de costes. [Abrir Qunbit](https://qunbit-relay.onrender.com)

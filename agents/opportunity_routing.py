@@ -93,17 +93,34 @@ def _observations(directory, decision, roles, cutoff):
         db.row_factory=sqlite3.Row
         db.execute("BEGIN")
         for role in roles:
-            r=db.execute("""SELECT r.*,c.options,c.correct,c.expected AS trial_expected,c.choice AS trial_choice
+            r=db.execute("""SELECT r.*,c.options,c.correct,c.expected AS trial_expected,c.choice AS trial_choice,
+                          b.durations AS route_performance
                 FROM role_receipts r JOIN role_choices c ON c.cycle=r.cycle AND c.role=r.role
                 AND c.started=r.started AND c.actual_model=r.actual_model AND c.version=r.check_version
                 JOIN cohorts h ON h.cycle=r.cycle AND h.protocol=c.version
+                LEFT JOIN batch_attempts b ON b.cycle=c.cycle AND b.model=c.actual_model AND b.started=c.started AND b.state='received'
                 WHERE r.role=? AND r.state='completed' AND r.grounding='supported' AND r.check_version=?
                 AND r.finished BETWEEN ? AND ? ORDER BY r.finished DESC LIMIT 1""",
                          (role,VERSION,cutoff-3600,cutoff)).fetchone()
-            if not r or r["actual_model"]!=assignment(role)["model"] or r["source_status"]!="funcional":
+            if not r or r["source_status"]!="funcional" or r["requested_model"]!=assignment(role)["model"]:
+                continue
+            # A cache hit is never an independent pretrade review.
+            perf = json.loads(r["route_performance"] or "null") or {}
+            route = perf.get("router_v2")
+            if perf.get("cache_hit"):
+                continue
+            if route is not None:
+                from agents.model_router_v2 import verified
+                if not verified(route,r,r["actual_model"]):
+                    continue
+            elif r["actual_model"]!=r["requested_model"]:
                 continue
             raw=r["source_json"]
             data=json.loads(raw)
+            # A shadow comparison, aggregate of several markets or illustrative
+            # sizing exercise cannot stand for the exact market on a ticket.
+            if data.get("native_specialist") is True or ("review_receipt" in data and role in (1,24)):
+                continue
             at=as_epoch(data.get("data_at"))
             horizon=FACT_HORIZONS.get(role,MAX_AGE)
             if at is None or not cutoff-horizon<=at<=r["finished"] or sha256(raw.encode()).hexdigest()!=r["fingerprint"]:
@@ -154,6 +171,10 @@ def review(directory,request_id,decision,now,proposal_hash,*,enqueue=True):
     receipt=native_only(request_id,decision,now,proposal_hash,reason)
     del receipt["digest"]
     roles=choose_roles(decision)
+    quantum=(decision.get("evidence") or {}).get("quantum_review") or {}
+    if decision.get("physical") and quantum.get("status") in ("agree","disagree"):
+        roles=list(dict.fromkeys([7,*roles]))
+        receipt["quantum_review"]=dict(quantum)
     cutoff=min(now,decision["at"])
     try:
         completed=_observations(directory,decision,roles,cutoff)
@@ -173,6 +194,11 @@ def review(directory,request_id,decision,now,proposal_hash,*,enqueue=True):
         receipt.update(opinion="WAIT",impact="specialist_risk_veto",reason="El especialista confirmó un veto con la misma medición de riesgo de esta propuesta.")
     elif done:
         receipt.update(impact="context",reason="El motor mantuvo la propuesta con las observaciones verificadas disponibles.")
+    if receipt.get("quantum_review") and receipt["opinion"]=="PASS":
+        receipt.update(impact="quantum_context",reason=(
+            "El límite físico discrepa del objetivo. El control de compra se evalúa al cerrar el dictamen."
+            if quantum["status"]=="disagree" else
+            "El objetivo del motor respeta el límite físico recibido antes de autorizar."))
     return sealed(receipt)
 
 

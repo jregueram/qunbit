@@ -16,7 +16,12 @@ PRIORITIES = {
     "embedding": 40,
     "quantum_simulation": 30,
     "learning": 20,
-    "public_return_summary_v1": 10
+    "public_news_overlap_v1": 10,
+    "public_history_5m_v1": 9,
+    "public_return_summary_v1": 10,
+    "public_direction_5m_v1": 11,
+    "public_quant_grid_v1": 12,
+    "public_risk_lab_v1": 8
 }
 
 FILE = "compute-queue.sqlite3"
@@ -55,6 +60,13 @@ def connect(directory):
 
     db.execute("""CREATE INDEX IF NOT EXISTS work_receipts_by_device
         ON jobs(owner,kind,worker,finished DESC,id DESC) WHERE state='completed'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS pending_job_expiry ON jobs(expires)
+        WHERE state IN ('queued','running')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS pending_job_lease ON jobs(lease_until)
+        WHERE state='running'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS dedicated_results ON jobs(owner,finished,id)
+        WHERE state='completed' AND worker GLOB 'volunteer-dedicated-*'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS recent_public_work ON jobs(owner,kind,state,finished DESC)""")
     db.commit()
 
     return db
@@ -126,7 +138,8 @@ def recover(db, now):
     """, (now, now))
 
 def claim(directory, owner, worker,
-          capabilities, lease=600, *, min_age=0, max_age=None):
+          capabilities, lease=600, *, min_age=0, max_age=None, admit=None, resume=False, exclusive_worker=False, admit_window=None,
+          lease_by_kind=None):
 
     allowed = sorted(
         set(capabilities) & set(PRIORITIES)
@@ -147,21 +160,40 @@ def claim(directory, owner, worker,
 
         recover(db, now)
 
-        row = db.execute(f"""
+        if resume or exclusive_worker:
+            current = db.execute("""SELECT * FROM jobs WHERE owner=? AND worker=? AND state='running'
+                ORDER BY created,id LIMIT 1""", (owner,worker)).fetchone()
+            if current is not None:
+                if not resume or current["kind"] not in allowed:
+                    return None
+                payload = json.loads(current["payload"])
+                if admit and not admit(current["kind"], payload):
+                    return None
+                return dict(id=current["id"], kind=current["kind"], payload=payload,
+                            token=current["token"], expires=min(current["lease_until"], current["expires"]))
+        limit = "" if admit or admit_window else "LIMIT 1"
+        candidates = db.execute(f"""
             SELECT * FROM jobs
             WHERE owner=? AND state='queued'
             AND kind IN ({marks})
             AND expires>? AND created<=? AND (? IS NULL OR created>?)
-            ORDER BY priority DESC,created
-            LIMIT 1
+            ORDER BY priority DESC,created,id
+            {limit}
         """, (owner, *allowed, now, now-min_age, max_age,
-              now-max_age if max_age is not None else None)).fetchone()
+              now-max_age if max_age is not None else None))
+        row = next((candidate for candidate in candidates
+                    if (admit_window is None or admit_window(candidate["kind"], candidate["created"],
+                                                               candidate["expires"], now))
+                    and (admit is None or admit(candidate["kind"], json.loads(candidate["payload"])))), None)
 
         if row is None:
             return None
 
         token = secrets.token_hex(32)
-        until = min(row["expires"], now+lease)
+        duration = (lease_by_kind or {}).get(row["kind"], lease)
+        if not 1 <= duration <= 1800:
+            raise ValueError("Invalid job lease")
+        until = min(row["expires"], now + duration)
 
         db.execute("""
             UPDATE jobs

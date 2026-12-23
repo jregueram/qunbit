@@ -164,6 +164,9 @@ def plain_activity(kind, row, title, detail):
 
 
 def activity(directory, body, audit_dir=None):
+    from backend.native_activity98 import activity as native_activity
+    current=native_activity(directory,body)
+    if current is not None:return current
     before=body.get("before")
     sources={k:v for k,v in SOURCES.items() if k!="incidents"}
     sources.update(consensus=("peer_consensus","coalesce(finished,started)"),wallet=("fills","at"),market=("market_fills","at"),opinions=("model_reviews","coalesce(finished,started)"),

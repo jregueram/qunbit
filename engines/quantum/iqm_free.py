@@ -102,6 +102,8 @@ def _worker_call(request):
             "QUNBIT_IQM_BACKEND",
         }
     }
+    if request.get("operation") == "submit":
+        env["QUNBIT_IQM_BACKEND"] = _backend(request["backend"])
     try:
         process = subprocess.run(
             [str(python), "-X", "utf8", "-m", "engines.quantum.iqm_free", "--worker"],
@@ -131,6 +133,10 @@ def _worker_call(request):
 
 
 def _ready(name, token):
+    return _catalog(name, token, None)[1]
+
+
+def _catalog(name, token, previous):
     import requests
 
     try:
@@ -144,9 +150,14 @@ def _ready(name, token):
             raise IQMUnavailable("IQM rechazó la credencial Starter o los permisos de la cuenta.")
         if response.status_code != 200:
             raise IQMUnavailable("IQM no pudo confirmar los procesadores accesibles.")
-        for item in response.json()["quantum_computers"]:
-            if item["alias"] == name:
-                return _uuid(item["id"])
+        available = {item["alias"]: item["id"] for item in response.json()["quantum_computers"]
+                     if item["alias"] in PHYSICAL}
+        choices = [name]
+        if previous in PHYSICAL:
+            choices = sorted(PHYSICAL, key=lambda x: x == previous)
+        for choice in choices:
+            if choice in available:
+                return choice, _uuid(available[choice])
         raise IQMUnavailable("La cuenta Starter no tiene acceso al procesador seleccionado.")
     except (requests.RequestException, ValueError, TypeError, KeyError):
         raise IQMUnavailable("IQM no devolvió un catálogo de procesadores verificable.") from None
@@ -155,6 +166,7 @@ def _ready(name, token):
 class IQMFree:
     def __init__(self):
         self._checked_sdk = None
+        self.previous_backend = None
 
     def _target(self):
         token = _token()
@@ -166,6 +178,8 @@ class IQMFree:
             except RuntimeError:
                 raise IQMUnavailable("No se pudo verificar el SDK dedicado de IQM.") from None
             self._checked_sdk = python
+        if self.previous_backend in PHYSICAL:
+            return _catalog(name, token, self.previous_backend)[0]
         _ready(name, token)
         return name
 

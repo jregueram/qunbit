@@ -150,7 +150,13 @@ class Registry:
     def news_panel(self):
         from agents.economic_news import economic_panel
         records = self.source_cache.records if self.source_cache else {}
-        return self.spanish.display(economic_panel(records, time.time()))
+        from agents.issuer34 import merge
+        now=time.time()
+        panel=merge(economic_panel(records,now),records,now)
+        snapshot=getattr(self,"issuer34",None)
+        if snapshot and 0<=now-snapshot["checked"]<150:
+            panel["opportunities34"]=snapshot
+        return self.spanish.display(panel)
 
     def news_photo(self,identifier):
         from agents import editorial
@@ -168,10 +174,19 @@ class Registry:
                 SELECT id FROM reviews WHERE role=r.id AND cycle IS NOT NULL ORDER BY id DESC LIMIT 1) ORDER BY r.id""").fetchall()
         from agents.role_advisory import status as advisory_status
         ai_roles = advisory_status(self.path.parent)["roles"]
+        from agents import review_bus
+        batch=review_bus.latest(self.path.parent)
         output = []
         for i, suspended, n, at, raw, cycle in rows:
             name, inputs, desc = CATALOG[i - 1]
             last = json.loads(raw) if raw else None
+            remote=None
+            if (batch and not suspended and str(i) in batch["reports"] and cycle and cycle.isdecimal()
+                    and int(cycle)>=int(batch["cycle"])):
+                last=batch["reports"][str(i)]
+                at,cycle=batch["at"],batch["cycle"]
+                remote=dict(executor=batch["executor"],verified=batch["verified"],cycle=cycle,
+                            proof=batch["proof"],advisory_only=True)
             status = "suspendido" if suspended else (last["status"] if last else "pendiente")
             output.append(
                 dict(
@@ -188,11 +203,13 @@ class Registry:
                     runs=n,
                     last_at=at,
                     last_result=last,
-                    duration_ms=last["duration_ms"] if last else None,
+                    specialist=remote,
+                    duration_ms=last.get("duration_ms") if last else None,
                     provenance=last["source"] if last else None,
                     last_cycle=cycle,
                 )
             )
+        if any(v["specialist"] for v in output):review_bus.used(self.path.parent,batch,"registry")
         return output
 
     def suspend(self, role, suspended):
@@ -347,6 +364,14 @@ class Registry:
                 "DELETE FROM reviews WHERE cycle=(SELECT cycle FROM cycles WHERE seq=?)",
                 (seq - KEEP_CYCLES,),
             )
+        # This independent research channel cannot replace committee evidence.
+        if state.get("native_portfolio") and state.get("reference")=="USD":
+            try:
+                from agents.review_bus import stage
+                stage(self.path.parent,cycle_id,active,state,data,at)
+            except (OSError,ValueError,TypeError,RuntimeError):
+                import logging
+                logging.getLogger(__name__).warning("Specialist packet not scheduled")
         return dict(
             cycle_id=cycle_id,
             at=at,

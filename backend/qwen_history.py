@@ -78,7 +78,7 @@ def describe(kind,r):
         prior = pretrade_detail(d)
         if prior:
             return f"{d['market']} · {trade}", prior + (" Aportaron datos físicos " + providers + "." if providers else "")
-        return (f"{d['market']} · {trade}", ("El motor dejó la propuesta en espera." if d.get("action")=="wait" else "El motor dejó pasar la propuesta para los siguientes controles.")+
+        return (f"{d['market']} · {trade}", ("El motor decidió esperar antes de ejecutar la propuesta." if d.get("action")=="wait" else "El motor dejó pasar la propuesta para los siguientes controles.")+
                 (" Aportaron datos "+providers+"." if providers else " La revisión utilizó los datos del motor."))
     if kind=="errors":
         return ("Revisión interrumpida","El auditor local tuvo un problema de tipo "+r["category"]+". La revisión quedó pendiente.")

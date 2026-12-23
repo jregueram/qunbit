@@ -92,6 +92,180 @@ SPECS = {
 MISSING = object()
 INSUFFICIENT = "El registro del rol no aporta los datos necesarios para resolver esta comprobación."
 
+# Only the explicitly tagged native receipts use these exercises. Keep historical
+# questions and the seeded option ordering reproducible for the original sources.
+NATIVE_SPECS = {
+    **{i: SPECS[i] for i in (3, 8, 10, 19, 23, 26, 28, 29, 30, 31, 35)},
+    6: ("¿Qué error Brier tuvo la combinación para el beneficio neto BTC/USD a 15 minutos frente al control empírico?",
+        "mean_brier empirical_brier", "compare", SPECS[6][3]),
+    7: ("¿Cuántos resultados físicos de la muestra superaron los controles de calidad y de plazo?",
+        "accepted_timely", "count", ("Varios resultados físicos cumplieron ambos controles.",
+        "Un resultado físico cumplió ambos controles.", "Ningún resultado físico cumplió ambos controles.")),
+    14: ("¿Qué ejecuciones paper fueron más numerosas en la ventana verificada?", "buys sells", "compare",
+         ("Hubo más compras.", "Hubo más ventas.", "Hubo tantas compras como ventas.")),
+    15: ("¿Cuántos años UTC contienen volumen bruto de operaciones paper en la ventana de recibos?",
+         "years_with_turnover", "count", ("Hay volumen registrado en varios años UTC.",
+         "Hay volumen registrado en un año UTC.", "No se observa volumen en ningún año UTC.")),
+    17: ("¿Se observó alguna ruta con un coste unitario inferior al de la seleccionada?",
+         "cheaper_routes", "count", ("Varias rutas presentaron un coste inferior.",
+         "Una ruta presentó un coste inferior.", "Ninguna ruta observada presentó un coste inferior.")),
+    18: ("¿Qué signo tuvo el mejor margen por unidad antes de considerar transferencias?",
+         "edge_sign", "sign", ("El margen observado fue positivo.", "El margen observado fue negativo.",
+         "El margen observado fue cero.")),
+    20: ("¿Cuál es el signo de la correlación de los retornos sincronizados de los dos activos?",
+         "pearson", "sign", ("La correlación fue positiva.", "La correlación fue negativa.",
+         "La correlación fue cero.")),
+    21: ("¿Cuántas decisiones del híbrido difirieron del clásico en las sondas pareadas?",
+         "changed", "count", ("Hubo varias diferencias.", "Hubo una diferencia.", "No hubo diferencias.")),
+    25: ("¿Qué signo tiene el mayor margen exigido por las rutas observadas?",
+         "max_edge_sign", "sign", SPECS[25][3]),
+    32: ("¿Qué etiqueta de beneficio neto BTC/USD usó la última actualización a 15 minutos?",
+         "last_label version", "label", ("La etiqueta usada fue 1, con beneficio neto positivo.",
+         "La etiqueta usada fue 0, sin beneficio neto positivo.")),
+    33: ("¿Qué signo tuvo la ventaja media de comprar siempre frente al efectivo en la simulación de un paso?",
+         "advantage_sign", "sign", SPECS[33][3]),
+    34: ("¿Superó el híbrido al clásico, al comité, al clásico con aprendizaje y al efectivo en cada divisa evaluada?",
+         "beats_references", "flag", ("El híbrido superó todos los controles en cada divisa evaluada.",
+         "El híbrido no superó todos los controles en cada divisa evaluada.")),
+    38: ("¿En cuántas divisas se registraron comisiones paper positivas, incluidas las de conversión?",
+         "currencies_with_fees", "count", ("Se registraron comisiones positivas en ambas divisas.",
+         "Se registraron comisiones positivas en una divisa.", "No se registraron comisiones positivas.")),
+}
+
+
+USD_ACCOUNT_SPECS = {
+    9: ("¿Cuál es el signo del patrimonio menos el mantenimiento tras el choque simulado en USD?",
+        "post_gap_surplus_sign", "sign", SPECS[9][3]),
+    11: ("¿Cuál es el peso del efectivo valorado en USD frente al 50 % del patrimonio?",
+         "cash_weight_minus_half_sign", "sign", ("El efectivo representa más de la mitad del patrimonio.",
+         "El efectivo representa menos de la mitad del patrimonio.", "El efectivo representa exactamente la mitad.")),
+    16: ("¿Qué signo tiene el valor conjunto de los saldos en USD?", "total_usd_sign", "sign",
+         ("La valoración en USD es positiva.", "La valoración en USD es negativa.", "La valoración en USD es cero.")),
+    22: ("¿Cómo cambia el valor en USD de la cartera en el escenario de tensión?",
+         "change_usd_sign", "sign", SPECS[22][3]),
+    12: SPECS[12], 13: SPECS[13], 24: SPECS[24],
+}
+MARKET_SIGNALS = (
+    "En las señales de momentum observadas, ¿hubo más compras o más ventas sin contar las de mantener?",
+    "buy_signals sell_signals", "compare", ("Hubo más señales de compra.",
+    "Hubo más señales de venta.", "Hubo tantas señales de compra como de venta."))
+MICRO_ELIGIBILITY = (
+    "¿El registro en USD permite evaluar el escenario de costes con el efectivo disponible?",
+    "eligible", "flag", ("El escenario figura como elegible.", "El escenario figura como no elegible por falta de efectivo."))
+
+
+def _standard_usd(role, raw):
+    """Project native standard outputs without sending amounts or instrument identifiers."""
+    if role == 1:
+        signals = raw.get("signals")
+        if (isinstance(signals, dict) and signals and
+                all(v in ("buy", "sell", "hold") for v in signals.values())):
+            return MARKET_SIGNALS, {"buy_signals":sum(v == "buy" for v in signals.values()),
+                                    "sell_signals":sum(v == "sell" for v in signals.values())}
+        return MARKET_SIGNALS, {}
+    spec = USD_ACCOUNT_SPECS[role]
+    key = spec[1]
+    if role in (12, 13, 24):
+        if role == 24 and "covers_costs" not in raw:
+            if raw.get("eligible") is False and type(raw.get("cash_cents")) is int and raw["cash_cents"] == 0:
+                return MICRO_ELIGIBILITY, {"eligible": False}
+            return MICRO_ELIGIBILITY, {}
+        return spec, {key: raw[key]} if type(raw.get(key)) is bool else {}
+
+    def finite(v):
+        return type(v) in (int, float) and abs(v) <= 1e100 and math.isfinite(v)
+
+    if role == 9:
+        a, b = raw.get("post_gap_equity_usd"), raw.get("post_gap_maintenance_usd")
+        if not finite(b) or b < 0:
+            return spec, {}
+    elif role == 11:
+        a, b = _lookup(raw, "weights.USD_cash"), .5
+        equity = raw.get("equity_usd")
+        if not finite(a) or not 0 <= a <= 1 or not finite(equity) or equity <= 0:
+            return spec, {}
+    else:
+        a, b = raw.get("total_usd" if role == 16 else "change_usd"), 0
+    if not finite(a):
+        return spec, {}
+    return spec, {key: 1 if a > b else -1 if a < b else 0}
+
+
+def _native_metrics(role, raw):
+    """Construct a small allow-list for inference. Never copy monetary values, IDs or free text."""
+    def number(x):
+        return type(x) in (int, float) and abs(x) <= 1e100 and math.isfinite(x)
+
+    def count(x):
+        return type(x) is int and 0 <= x <= 2**53 - 1
+
+    def amounts(d):
+        return (isinstance(d, dict) and 0 < len(d) <= 2 and d.keys() <= {"USD", "USDT"}
+                and all(number(x) and x >= 0 for x in d.values()))
+
+    def sign(x):
+        return 1 if x > 0 else -1 if x < 0 else 0
+
+    if role == 15:
+        years = raw.get("turnover_by_year")
+        if (isinstance(years, dict) and 0 < len(years) <= 32 and
+                all(isinstance(y, str) and len(y) == 4 and y.isdecimal() and amounts(d)
+                    for y, d in years.items())):
+            return {"years_with_turnover": sum(any(d.values()) for d in years.values())}
+        return {}
+    if role == 38:
+        fees = raw.get("paper_fees_by_currency")
+        return {"currencies_with_fees": sum(v > 0 for v in fees.values())} if amounts(fees) else {}
+    if role in (17, 25):
+        d = raw.get("unit_cost_quote" if role == 17 else "min_edge_required_bps")
+        if not isinstance(d, dict) or not 0 < len(d) <= 32 or not all(map(number, d.values())):
+            return {}
+        if role == 25:
+            return {"max_edge_sign": sign(max(d.values()))}
+        selected = raw.get("selected")
+        if len(d) >= 2 and isinstance(selected, str) and selected in d and min(d.values()) > 0:
+            return {"cheaper_routes": sum(v < d[selected] for v in d.values())}
+        return {}
+    if role in (18, 33):
+        x = raw.get("edge_quote" if role == 18 else "mean_long_advantage")
+        if role == 18 and (not count(raw.get("route_count")) or raw["route_count"] < 2):
+            return {}
+        return {("edge_sign" if role == 18 else "advantage_sign"): sign(x)} if number(x) else {}
+
+    fields = NATIVE_SPECS[role][1].split()
+    m = {k: raw.get(k) for k in fields}
+    if role in (23, 34):
+        return m if type(m[fields[0]]) is bool else {}
+    if role == 28:
+        return m if m["quick_check"] in ("ok", "failed") else {}
+    if role == 35:
+        return m if m["engine"] in ("deterministic", "llama.cpp", "ollama") else {}
+    if role == 26:
+        n = m["checked"]
+        return m if (count(n) and n and all(isinstance(m[k], list) and len(m[k]) <= n
+                                            for k in fields[1:])) else {}
+    if role in (7, 14, 21, 31, 32):
+        if not all(map(count, m.values())):
+            return {}
+        if role == 7 and (not count(raw.get("physical_sample")) or not raw["physical_sample"]
+                          or m["accepted_timely"] > raw["physical_sample"]):
+            return {}
+        if role == 14 and (not count(raw.get("receipt_count")) or not sum(m.values())
+                           or sum(m.values()) != raw["receipt_count"]):
+            return {}
+        if role == 21 and (not count(raw.get("pairs")) or not raw["pairs"] or m["changed"] > raw["pairs"]):
+            return {}
+        return m
+    if not all(map(number, m.values())):
+        return {}
+    if role in (6, 29, 30) and not all(0 <= v <= 1 for v in m.values()):
+        return {}
+    if role in (8, 19) and min(m.values()) < 0:
+        return {}
+    if role == 20 and abs(m["pearson"]) > 1:
+        return {}
+    return m
+
 
 def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
@@ -202,10 +376,22 @@ def exercise(role, source, fingerprint):
         source = json.loads(source)
     if type(role) is not int or role not in SPECS or not isinstance(source,dict) or not isinstance(fingerprint,str):
         raise ValueError("Entrada de comprobación inválida")
-    question, fields, rule, native = SPECS[role]
-    fields = fields.split()
     metrics = source.get("metrics")
     metrics = metrics if isinstance(metrics,dict) else {}
+    status = source.get("status","sin_datos")
+    if source.get("native_specialist") is True and role in NATIVE_SPECS:
+        question, fields, rule, native = NATIVE_SPECS[role]
+        if status not in ("funcional", "sin datos", "error", "suspendido"):
+            status = "sin datos"
+        metrics = _native_metrics(role, metrics) if status == "funcional" else {}
+    elif source.get("native_specialist") is False and (
+            role == 1 or (role in USD_ACCOUNT_SPECS and metrics.get("reference") == "USD")):
+        # Untagged historical receipts must keep their original question on replay.
+        spec, metrics = _standard_usd(role, metrics if status == "funcional" else {})
+        question, fields, rule, native = spec
+    else:
+        question, fields, rule, native = SPECS[role]
+    fields = fields.split()
     values = [_lookup(metrics,p) for p in fields]
     index = _match(rule, values)
     public = {p:_public_value(p,v) for p,v in zip(fields,values)}
@@ -225,7 +411,7 @@ def exercise(role, source, fingerprint):
     letters = "ABC"
     return dict(version=VERSION,question=question,evidence=public,
                 choices={letters[i]:candidates[k] for i,k in enumerate(order)},
-                expected=letters[order.index(index)],source_status=source.get("status","sin_datos"))
+                expected=letters[order.index(index)],source_status=status)
 
 
 def materialize(exercise, answer):

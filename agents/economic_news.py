@@ -4,8 +4,6 @@ import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from agents import editorial
-from agents.sources import news_view
 
 _TOPICS = {
     "Política monetaria": r"inflacion|inflation|inflazione|inflacao|monetary policy|politica monetaria|politique monetaire|geldpolitik|interest rates?|tipos? de interes|tasas? de interes|rate (?:cuts?|hikes?)|decision de tipos|fed funds|zins(?:satz|en)|taux d.interet|monetary policy statement",
@@ -26,6 +24,8 @@ def topics(article):
 
 
 def economic_panel(records, now):
+    from agents import editorial
+    from agents.sources import news_view
     from agents.evidence import stamp
     from agents.research import NEWS_DESKS, official_record
 

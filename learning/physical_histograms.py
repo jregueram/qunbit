@@ -43,6 +43,9 @@ def readonly(path):
 
 
 def receipts(directory):
+    from learning.expansion_study import measurements
+    for rec,_ in measurements(directory):
+        yield rec
     path=directory/"qpu-evidence.sqlite3"
     if path.exists():
         with closing(readonly(path)) as db:

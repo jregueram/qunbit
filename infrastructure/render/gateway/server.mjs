@@ -21,6 +21,8 @@ const files = new Map(
     "mi-cuenta.js": "text/javascript",
     "aportacion.html": "text/html; charset=utf-8",
     "aportacion.js": "text/javascript",
+    "compute-center.html": "text/html; charset=utf-8",
+    "compute-center.js": "text/javascript",
     "community.css": "text/css",
     "instrument.woff2": "font/woff2",
     "plex.woff2": "font/woff2",
@@ -49,6 +51,7 @@ const reads = new Set([
   "community/finance",
   "community/feed",
   "community/ranking",
+  "community/paper-chart",
 ]);
 const writes = new Set([
   "codex-cycle", "qwen", "personal-finance",
@@ -67,11 +70,16 @@ const writes = new Set([
   "community/like",
   "community/post",
   "community/allocation",
+  "community/capital",
   "community/finance",
 ]);
 const contributionEnroll = "/api/contributions/enroll";
-const contributionWork = new Set(["/api/contributions/claim", "/api/contributions/complete", "/api/contributions/revoke"]);
+const contributionWork = new Set(["/api/contributions/claim", "/api/contributions/complete", "/api/contributions/revoke", "/api/contributions/stats", "/api/cluster/enroll", "/api/cluster/claim", "/api/cluster/complete"]);
+reads.add("cluster/status");
+writes.add("cluster/pair");
+writes.add("cluster/control");
 reads.add("contributions/report");
+reads.add("contributions/totals");
 writes.add("contributions/report");
 for (const path of [contributionEnroll, ...contributionWork]) writes.add(path.slice(5));
 const photo = /^\/api\/(news|community)\/photo\/[a-f0-9]{64}$/;
@@ -79,6 +87,10 @@ const memberFeed = /^\/api\/community\/feed\?nickname=[a-z0-9][a-z0-9_]{2,31}$/;
 const financeMonth = /^\/api\/(?:personal-finance|community\/finance)\?month=[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const marketPage = /^\/api\/markets\?page=[1-9][0-9]{0,3}&q=(?:[a-f0-9]{2}){0,96}&category=[a-z_]{1,32}&status=[a-z_]{1,32}(?:&view=(?:assets|products))?$/;
 const tokenFormat = /^[\w-]{43}$/;
+const publicAccount = new Set(["/api/community/email/verify", "/api/community/password/request", "/api/community/password/reset"]);
+reads.add("community/email/status");
+writes.add("community/email/request");
+for (const path of publicAccount) writes.add(path.slice(5));
 const opensSession = new Set(["/api/login", "/api/community/login", "/api/community/register"]);
 const closesSession = new Set(["/api/logout", "/api/community/logout"]);
 const postUpload = "/api/community/post";
@@ -291,9 +303,9 @@ export function gateway(origin, token, androidDirectory = releases) {
           );
         if (!allowed(req.method, path))
           return fail(res, 404, "Recurso desconocido");
-        const memberEnroll = path === contributionEnroll && Boolean(session(req, "__Host-qunbit-community"));
+        const memberEnroll = (path === contributionEnroll || path === "/api/contributions/totals") && Boolean(session(req, "__Host-qunbit-community"));
         const cookie = memberEnroll ? "__Host-qunbit-community" : sessionCookie(path);
-        const credentials = contributionWork.has(path) ? "" : session(req, cookie);
+        const credentials = contributionWork.has(path) || publicAccount.has(path) ? "" : session(req, cookie);
         function publicConfig(owner, connected, releaseVersion = null, engineVersion = null) {
           const validRelease = typeof releaseVersion === "string" && releaseVersion.trim() === releaseVersion &&
             /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)\.[0-9]{1,5})?$/.test(releaseVersion);
@@ -315,12 +327,13 @@ export function gateway(origin, token, androidDirectory = releases) {
         }
         if (req.method === "POST" && req.headers.origin !== origin)
           return fail(res, 403, "Origen no permitido");
-        if (path !== "/api/config" && !opensSession.has(path) && !contributionWork.has(path) && !credentials)
+        if (path !== "/api/config" && !opensSession.has(path) && !contributionWork.has(path) && !publicAccount.has(path) && !credentials)
           return fail(res, 401, "Inicia sesión con tu correo y contraseña");
         let payload = null;
         if (req.method === "POST") {
           if (contributionWork.has(path) && !admit("volunteer-work", 600))
             return fail(res, 429, "Reintenta en un minuto.");
+          if (publicAccount.has(path) && !admit(path, 30)) return fail(res, 429, "Reintenta en un minuto.");
           if (opensSession.has(path) && !admit(path, path.endsWith("/register") ? 12 : 30))
             return fail(res, 429, "Demasiados intentos. Reintenta en un minuto.");
           if (path === postUpload && !admit(path, 45))

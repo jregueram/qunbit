@@ -75,7 +75,7 @@ final class Terminal: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         let locations = UIMenu(children: [
             UIAction(title: "Mi cuenta", image: UIImage(systemName: "person")) { [weak self] _ in self?.reloadMember() },
             UIAction(title: "Acceso del administrador", image: UIImage(systemName: "lock")) { [weak self] _ in
-                self?.web.load(URLRequest(url: Portal.origin))
+                self?.web.load(URLRequest(url: URL(string: Portal.origin.absoluteString + "/#administrador")!))
             }
         ])
         let pages = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: locations)
@@ -187,11 +187,12 @@ final class ContributionSettings: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .contributionChanged, object: nil)
+        Task { await worker.refreshStats() }
     }
     @objc private func refresh() { tableView.reloadData() }
     @objc private func close() { dismiss(animated: true) }
     override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 2 : 3 }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         section == 0 ? worker.message : nil
     }
@@ -199,7 +200,17 @@ final class ContributionSettings: UITableViewController {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         var content = cell.defaultContentConfiguration()
         let item = try? DeviceVault.read()
-        if index.section == 0 {
+        if index.section == 0 && index.row == 1 {
+            content.text = "Gracias, cerebro de bolsillo"
+            if let stats = worker.stats {
+                content.secondaryText = "Tú (24 h): " + (stats.mine?.label ?? "Sin lectura") +
+                    "\nRed global (24 h): " + stats.global_total.label
+            } else {
+                content.secondaryText = worker.statsUnavailable ? "Contadores sin conexión." : "Aportación opcional. Pulsa para consultar los recibos."
+            }
+            content.secondaryTextProperties.numberOfLines = 0
+            cell.accessibilityTraits = .button
+        } else if index.section == 0 {
             content.text = "Ceder tiempo de cálculo de este dispositivo"
             content.secondaryText = "Qunbit resumirá series de rendimientos públicos en momentos que iOS permita, con carga externa y una conexión sin medir. El administrador verá un identificador aleatorio, familia de dispositivo, rango de núcleos y trabajos aceptados. La aportación sigue activa al cerrar sesión hasta que la desactives aquí."
             content.secondaryTextProperties.numberOfLines = 0
@@ -209,6 +220,8 @@ final class ContributionSettings: UITableViewController {
             if index.row == 0 {
                 content.text = active ? "Desactivar la aportación" : (item != nil ? "Confirmar la baja pendiente" : "Activar en este dispositivo")
                 cell.isUserInteractionEnabled = !worker.configuring
+            } else if index.row == 2 {
+                content.text = "Máximo de tareas por hora: " + String(worker.hourlyLimit)
             } else {
                 content.text = worker.working ? "Procesando…" : "Procesar una tarea ahora"
                 cell.isUserInteractionEnabled = active && !worker.working && !worker.configuring
@@ -221,7 +234,17 @@ final class ContributionSettings: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt index: IndexPath) {
         tableView.deselectRow(at: index, animated: true)
+        if index.section == 0 && index.row == 1 { Task { await worker.refreshStats() }; return }
         guard index.section == 1 else { return }
+        if index.row == 2 {
+            let dialog = UIAlertController(title:"Tareas por hora",message:"Elige el límite de este dispositivo.",preferredStyle:.alert)
+            for n in [0,1,2,4,8,16,60] {
+                dialog.addAction(UIAlertAction(title:String(n),style:.default){ _ in self.worker.hourlyLimit=n })
+            }
+            dialog.addAction(UIAlertAction(title:"Cancelar",style:.cancel))
+            present(dialog,animated:true)
+            return
+        }
         if index.row == 1 { worker.runNow(); return }
         Task {
             if (try? DeviceVault.read()) != nil { await worker.disable() } else { await worker.enable() }

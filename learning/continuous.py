@@ -52,7 +52,8 @@ class ContinuousLearning:
                 continue
             with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.25)) as db:
                 signature.append(db.execute(query).fetchall())
-        for path in (self.directory/"operaciones_qunbit.json",autonomous_optimizer.ROOT/"operaciones_qunbit.json"):
+        for path in (self.directory/"operaciones_qunbit.json",autonomous_optimizer.ROOT/"operaciones_qunbit.json",
+                     self.directory/"operaciones_qunbit_usd_usdt.json",autonomous_optimizer.ROOT/"operaciones_qunbit_usd_usdt.json"):
             try:
                 entry=path.stat()
                 signature.append((entry.st_mtime_ns,entry.st_size))
@@ -110,6 +111,11 @@ class ContinuousLearning:
                                             name="qunbit-agent-advisory",daemon=True)
         self.role_thread.start()
         if self.directory == qwen_dispatch_audit.DATA.resolve():
+            # One isolated paper-only study. Own calendar, DB and cross-process guard.
+            from learning.netprob_study import worker as netprob_worker
+            self.netprob_thread = threading.Thread(target=netprob_worker,
+                args=(self.directory, self.stop), name="qunbit-shadow-btcusd", daemon=True)
+            self.netprob_thread.start()
             self.proposal_thread=threading.Thread(target=self.review_proposals, name="qunbit-qwen-proposals",daemon=True)
             self.proposal_thread.start()
 
@@ -121,3 +127,5 @@ class ContinuousLearning:
             self.ai_thread.join(timeout=3)
         if hasattr(self, "role_thread"):
             self.role_thread.join(timeout=3)
+        if hasattr(self, "netprob_thread"):
+            self.netprob_thread.join(timeout=3)

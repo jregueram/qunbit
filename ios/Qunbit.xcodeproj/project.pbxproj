@@ -5,6 +5,16 @@
     };
     objectVersion = 60;
     objects = {
+        AB0000000000000000000106 = {
+            isa = PBXFileReference;
+            lastKnownFileType = text;
+            path = "../config/public-origin.txt";
+            sourceTree = SOURCE_ROOT;
+        };
+        AB0000000000000000000206 = {
+            isa = PBXBuildFile;
+            fileRef = AB0000000000000000000106;
+        };
         F3666C41341120B93AFA5CB3 = {
             isa = PBXFileReference;
             lastKnownFileType = sourcecode.swift;
@@ -61,7 +71,7 @@
         };
         A5660BF89DD2D657048780AB = {
             isa = PBXGroup;
-            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, );
+            children = ( F3666C41341120B93AFA5CB3, 295F9C34698B548401104FDD, 463DBC13D7AEC69F7E4FF73E, C96C23808EFB77F3B9559826, 422F0271A644589BEA4FDA06, 3AAD4BA2E33C71B8418F59B0, 9AC3B5AD93CBC0305C62F78F, 795A02A63DC9C1E86758E98F, AB0000000000000000000106, );
             path = Qunbit;
             sourceTree = "<group>";
         };
@@ -135,7 +145,7 @@
         F06B5424241D751C1483773C = {
             isa = PBXResourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = ( FC1C36FF903EE32A1FCE19AF, );
+            files = ( FC1C36FF903EE32A1FCE19AF, AB0000000000000000000206, );
             runOnlyForDeploymentPostprocessing = 0;
         };
         1F79DC69BE123B445A596123 = {

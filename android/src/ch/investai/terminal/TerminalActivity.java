@@ -20,6 +20,10 @@ import java.util.Collections;
 import java.nio.charset.StandardCharsets;
 
 public final class TerminalActivity extends Activity {
+    @Override public void dump(String prefix, java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
+        if (!AndroidReceipt.usbProof(this, writer, args)) super.dump(prefix, fd, writer, args);
+    }
+
     private static final boolean PREVIEW = ServiceConfig.ORIGIN.isEmpty();
     private static final String origin = PREVIEW ? "https://appassets.androidplatform.net" : ServiceConfig.ORIGIN;
     private static final int PAPER = Color.rgb(244,245,249), INK = Color.rgb(18,23,34), PANEL = Color.rgb(28,35,50), VIOLET = Color.rgb(89,69,186);
@@ -151,6 +155,11 @@ public final class TerminalActivity extends Activity {
                 if(deviceQwen==null)deviceQwen=new DeviceQwen(TerminalActivity.this);
                 if (!PREVIEW && ServiceConfig.DEVICE_TOKEN.isEmpty() && "status".equals(value)
                         && "background".equals(method)) AndroidReceipt.kick(TerminalActivity.this);
+                if ("capacity".equals(method)) {
+                    try{result.confirm(deviceQwen.capacity(()->!PeerService.sessionCookie().isEmpty()).toString());}
+                    catch(org.json.JSONException e){result.confirm("{}");}
+                    return true;
+                }
                 if ("general".equals(method)) {
                     android.content.SharedPreferences compute = getSharedPreferences("qunbit-general-compute",MODE_PRIVATE);
                     if ("start".equals(value) || "stop".equals(value))
@@ -319,6 +328,7 @@ public final class TerminalActivity extends Activity {
         if (!PREVIEW && ServiceConfig.DEVICE_TOKEN.isEmpty()) {
             updates = new AppUpdates(this, state);
             updates.start();
+            if (state == null && UpdateJob.OPEN.equals(getIntent().getAction())) updates.fromNotice();
         }
     }
     @Override protected void onResume() {
@@ -438,7 +448,7 @@ public final class TerminalActivity extends Activity {
         terminal.setImportantForAutofill(WebView.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings web=terminal.getSettings();
         web.setJavaScriptEnabled(true); web.setAllowFileAccess(false); web.setAllowContentAccess(false); web.setDomStorageEnabled(false);
-        web.setUserAgentString(web.getUserAgentString()+" QunbitExport/1 QunbitFinance/1 QunbitVolunteer/1");
+        web.setUserAgentString(web.getUserAgentString()+" QunbitExport/1 QunbitFinance/1 QunbitVolunteer/1 QunbitUpdates/1");
         web.setCacheMode(WebSettings.LOAD_NO_CACHE); web.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptCookie(true); CookieManager.getInstance().setAcceptThirdPartyCookies(terminal,false);
         enablePhotoPicker();
@@ -447,6 +457,11 @@ public final class TerminalActivity extends Activity {
                 Uri u=req.getUrl();
                 if(!sameServer(u)) {
                     if(!PREVIEW && req.isForMainFrame() && req.hasGesture() && officialNews(u)) browse(u);
+                    return true;
+                }
+                if ("/actualizar-qunbit".equals(u.getPath())) {
+                    if (!PREVIEW && req.isForMainFrame() && req.hasGesture() && updates != null)
+                        updates.manualCheck();
                     return true;
                 }
                 if ("/banca/enlazar".equals(u.getPath())) {
@@ -492,14 +507,14 @@ public final class TerminalActivity extends Activity {
             @Override public void onPageFinished(WebView web,String url){
                 if(web==terminal && biometric!=null && qwenPage(url))bindBiometric(web);
                 if(web==terminal && qwenPage(url))web.evaluateJavascript(
-                    "if(!window.QunbitLocalQwen){window.QunbitLocalQwen=Object.freeze({general:x=>prompt('qunbit-device-qwen:general',x),background:x=>prompt('qunbit-device-qwen:background',x),status:()=>prompt('qunbit-device-qwen:status',''),install:()=>prompt('qunbit-device-qwen:install',''),ask:x=>prompt('qunbit-device-qwen:ask',x),peer:x=>prompt('qunbit-device-qwen:peer',x)});window.dispatchEvent(new Event('qunbit-local-ready'));}",null);
+                    "if(!window.QunbitLocalQwen){window.QunbitLocalQwen=Object.freeze({capacity:()=>JSON.parse(prompt('qunbit-device-qwen:capacity','')||'{}'),publicDirection:x=>prompt('qunbit-device-qwen:public',x),general:x=>prompt('qunbit-device-qwen:general',x),background:x=>prompt('qunbit-device-qwen:background',x),status:()=>prompt('qunbit-device-qwen:status',''),install:()=>prompt('qunbit-device-qwen:install',''),ask:x=>prompt('qunbit-device-qwen:ask',x),peer:x=>prompt('qunbit-device-qwen:peer',x)});window.dispatchEvent(new Event('qunbit-local-ready'));}",null);
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest req) {
                 if(sameServer(req.getUrl())) return PREVIEW ? preview(req) : null;
                 return new WebResourceResponse("text/plain","utf-8",403,"Forbidden",null,new ByteArrayInputStream(new byte[0]));
             }
             @Override public void onReceivedError(WebView w,WebResourceRequest req,WebResourceError err) {
-                if(req.isForMainFrame()) w.post(() -> {if(terminal==w) status("Servidor inaccesible","Comprueba la conexión a Internet y vuelve a intentarlo.",true);});
+                if(req.isForMainFrame()) w.post(() -> {if(terminal==w) status("Servidor inaccesible","Comprueba Internet y que Tailscale esté conectado. Después pulsa Reconectar.",true);});
             }
             @Override public void onReceivedSslError(WebView w,SslErrorHandler h,android.net.http.SslError e) {
                 h.cancel(); w.post(() -> {if(terminal==w) status("Conexión no segura","El servidor no ha presentado un certificado TLS válido.",true);});

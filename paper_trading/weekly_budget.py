@@ -3,6 +3,7 @@
 from math import sqrt
 from statistics import fmean, stdev
 
+from backend.identity import Denied
 from paper_trading.entry_fees import AS_OF, entry_reserve
 from paper_trading.v2_market import SCALE
 from paper_trading.v2_opportunities import SIZES
@@ -24,6 +25,10 @@ CREATE TABLE IF NOT EXISTS budget_episodes(
 );
 CREATE INDEX IF NOT EXISTS budget_episodes_by_route ON budget_episodes(version,route,closed);
 """
+
+
+class PolicyChanged(Denied):
+    """A refused stale approval may only be retried after full weekly reselection."""
 
 
 def record_fill(db, *, asset, route, side, prior_units, units, gross, fee, market, now):

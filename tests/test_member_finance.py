@@ -100,3 +100,92 @@ class MemberFinances(unittest.TestCase):
         with self.app.community.db() as db:
             count = db.execute("SELECT count(*) FROM member_spaces m JOIN investors i ON m.investor=i.id WHERE i.nickname='old'").fetchone()[0]
         self.assertEqual(count, 1)
+
+    def test_chart_requires_chosen_capital_and_survives_login(self):
+        first,second,owner=self.clients
+        self.assertEqual(self.get(first,"community/paper-chart").status_code,409)
+        self.assertEqual(self.post(first,"community/capital",{"capital_cents":25000}).status_code,200)
+        chart=self.get(first,"community/paper-chart")
+        self.assertEqual(chart.status_code,200)
+        self.assertEqual(chart.json["state"]["equity_chf"],250)
+        self.assertEqual(chart.json["stats"]["equity"][0]["value_chf"],250)
+        self.assertEqual(self.get(second,"community/paper-chart").status_code,409)
+        self.assertEqual(self.get(owner,"community/paper-chart").status_code,401)
+        self.assertEqual(self.post(first,"community/logout",{}).status_code,200)
+        self.assertEqual(self.get(first,"community/paper-chart").status_code,401)
+        self.assertEqual(self.post(first,"community/login",self.creds[0]).status_code,200)
+        self.assertEqual(self.get(first,"community/paper-chart").json["stats"],chart.json["stats"])
+
+    def test_initial_paper_capital_once_and_private(self):
+        first,second,owner=self.clients
+        self.assertTrue(self.get(first,"community/me").json["capital_setup_required"])
+        self.assertEqual(self.get(second,"community/me").json["capital_chf"],100)
+        self.assertEqual(self.post(owner,"community/capital",{"capital_cents":50000}).status_code,401)
+        guest=Client(self.app,Response)
+        self.assertEqual(self.post(guest,"community/capital",{"capital_cents":50000}).status_code,401)
+        for value in (True,0,99,-1,100000001,12.5,"10000"):
+            self.assertEqual(self.post(first,"community/capital",{"capital_cents":value}).status_code,400)
+        self.assertEqual(self.post(first,"community/capital",{"capital_cents":50000,"investor":2}).status_code,400)
+        chosen=self.post(first,"community/capital",{"capital_cents":123456})
+        self.assertEqual(chosen.status_code,200)
+        self.assertEqual(chosen.json["capital_chf"],1234.56)
+        self.assertEqual(chosen.json["cash_chf"],1234.56)
+        self.assertFalse(chosen.json["capital_setup_required"])
+        self.assertEqual(self.post(first,"community/capital",{"capital_cents":123456}).json,chosen.json)
+        self.assertEqual(self.post(first,"community/capital",{"capital_cents":30000}).status_code,409)
+        self.assertTrue(self.get(second,"community/me").json["capital_setup_required"])
+        self.assertEqual(self.get(second,"community/me").json["cash_chf"],100)
+        self.assertEqual(self.post(first,"community/finance",{"action":"export"}).json["records"],[])
+        self.assertEqual(self.post(owner,"personal-finance",{"action":"export"}).json["records"],[])
+        self.assertEqual(self.get(second,"community/ranking").json["participants"],0)
+        self.assertEqual(self.post(first,"community/logout",{}).status_code,200)
+        self.assertEqual(self.post(first,"community/login",self.creds[0]).json,chosen.json)
+
+    def test_legacy_allocations_are_not_reset_and_league_stays_fixed(self):
+        first,second,owner=self.clients
+        with self.app.community.db(True) as db:
+            user=db.execute("SELECT id FROM investors WHERE email=?",(self.creds[0]["email"],)).fetchone()[0]
+            db.execute("INSERT INTO allocations(investor,request,market_cycle,asset,percent,at) VALUES(?,?,?,?,?,?)",
+                       (user,"existing-allocation",1,"BTC",0,self.app.community.clock()))
+        before=self.get(first,"community/me").json
+        self.assertFalse(before["capital_setup_required"])
+        self.assertEqual(self.post(first,"community/capital",{"capital_cents":50000}).status_code,409)
+        self.assertEqual(self.get(first,"community/me").json,before)
+        public=Client(self.app,Response)
+        self.assertEqual(self.post(public,"community/register",dict(email="league-fixed@example.invalid",password=secrets.token_urlsafe(24),nickname="league_fixed")).status_code,200)
+        self.assertFalse(self.get(public,"community/me").json["capital_setup_required"])
+        self.assertEqual(self.post(public,"community/capital",{"capital_cents":50000}).status_code,403)
+        self.assertEqual(self.get(public,"community/ranking").json["items"][0]["capital_chf"],100)
+
+    def test_concurrent_initial_capital_is_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from backend.identity import Denied
+        with self.app.community.db() as db:
+            key=db.execute("SELECT id FROM investors WHERE email=?",(self.creds[0]["email"],)).fetchone()[0]
+        user={"id":key,"nickname":"fixture","joined":0}
+        def choose(amount):
+            try:return self.app.community.choose_capital(user,{"capital_cents":amount})["capital_chf"]
+            except Denied:return "rejected"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result=list(pool.map(choose,(50000,150000)))
+        self.assertEqual(result.count("rejected"),1)
+        with self.app.community.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM member_paper_capital WHERE investor=?",(key,)).fetchone()[0],1)
+        self.assertIn(self.get(self.clients[0],"community/me").json["cash_chf"],(500,1500))
+
+    def test_deferral_is_persistent_without_creating_or_resetting_paper_capital(self):
+        first,second,owner=self.clients
+        self.assertTrue(self.get(first,"community/me").json["capital_prompt_pending"])
+        result=self.post(first,"community/capital",{"defer":True})
+        self.assertEqual(result.status_code,200)
+        self.assertTrue(result.json["capital_setup_required"])
+        self.assertFalse(result.json["capital_prompt_pending"])
+        self.assertEqual(result.json["cash_chf"],100)
+        self.assertTrue(self.get(second,"community/me").json["capital_prompt_pending"])
+        self.post(first,"community/logout",{})
+        self.assertFalse(self.post(first,"community/login",self.creds[0]).json["capital_prompt_pending"])
+        self.assertEqual(self.post(first,"community/capital",{"defer":1}).status_code,400)
+        chosen=self.post(first,"community/capital",{"capital_cents":42550})
+        self.assertEqual(chosen.json["cash_chf"],425.5)
+        self.assertFalse(chosen.json["capital_setup_required"])
+        self.assertEqual(self.post(first,"community/capital",{"defer":True}).json,chosen.json)

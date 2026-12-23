@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime
 import json
+from engines.inference.host_capacity import INFERENCE_THREADS
 import sqlite3
 import time
 from backend.qwen_peer import expiry as evidence_expiry, reconcile, schema as peer_schema
@@ -51,7 +52,7 @@ def decide(facts):
                 {"role": "system", "content": system + " Return a JSON object with the opinion."},
                 {"role": "user", "content": data},
             ],
-            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 24, "num_thread": 2},
+            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 24, "num_thread": INFERENCE_THREADS},
         }, timeout=remaining())
     remaining()
     if result.get("model") != model or not result.get("done"):
@@ -145,7 +146,7 @@ def step(directory, infer=decide, clock=time.time):
             origin=facts.get("at")
             if (review_at is not None and isinstance(origin,(float,int)) and
                 evidence_expiry(facts)-review_at>8 and (directory/"agent-advisory.sqlite3").is_file()):
-                notes=role_context(directory,now=review_at,cutoff=origin,limit=1,roles={13,20,22},max_data_age=300)
+                notes=role_context(directory,now=review_at,cutoff=origin,limit=1,roles={13,20,22},max_data_age=300,operational=True)
                 if notes:
                     note=notes[0]
                     observed=datetime.fromisoformat(note["source_at"]).timestamp()

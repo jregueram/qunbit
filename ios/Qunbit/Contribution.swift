@@ -5,6 +5,15 @@ private struct Enrollment: Decodable { let enrolled: Bool }
 private struct Revocation: Decodable { let revoked: Bool }
 private struct Receipt: Decodable { let accepted: Bool }
 private struct Claim: Decodable { let job: Job? }
+struct ContributionStats: Decodable {
+    struct Count: Decodable {
+        let tasks, numerical_tasks, returns, forecasts: Int
+        var label: String { "\(numerical_tasks) cálculos · \(returns) rendimientos · \(forecasts) pronósticos" }
+    }
+    let as_of: Double
+    let mine: Count?
+    let global_total: Count
+}
 private struct Job: Decodable {
     struct Payload: Decodable { let returns_bp: [Int32] }
     let kind: String
@@ -31,6 +40,29 @@ private struct Job: Decodable {
 final class Contribution {
     static let shared = Contribution()
     private(set) var message = ""
+    private(set) var stats: ContributionStats?
+    private(set) var statsUnavailable = false
+    private var readingStats = false
+
+    func refreshStats() async {
+        guard !readingStats else { return }
+        guard let item = try? DeviceVault.read(), item.phase == .active else {
+            stats = nil
+            statsUnavailable = false
+            notify()
+            return
+        }
+        let captured = generation
+        readingStats = true
+        defer { readingStats = false; notify() }
+        do {
+            let value = try await ContributionAPI.post("stats", ["credential":item.credential], as:ContributionStats.self)
+            guard captured == generation else { return }
+            stats = value; statsUnavailable = false
+        } catch {
+            if captured == generation { stats = nil; statsUnavailable = true }
+        }
+    }
     private(set) var configuring = false
     private(set) var working = false
     private var generation = 0
@@ -89,6 +121,7 @@ final class Contribution {
             try DeviceVault.write(item)
             notify("Aportación activada en este dispositivo.")
             schedule()
+            await refreshStats()
         } catch {
             notify(error.localizedDescription)
         }
@@ -99,6 +132,7 @@ final class Contribution {
         configuring = true
         defer { configuring = false; notify() }
         generation += 1
+        stats = nil; statsUnavailable = false
         work?.cancel()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Portal.taskID)
         do {
@@ -122,6 +156,10 @@ final class Contribution {
             (info.thermalState == .nominal || info.thermalState == .fair)
     }
 
+    var hourlyLimit: Int {
+        get { UserDefaults.standard.object(forKey:"publicHourlyLimit") as? Int ?? 4 }
+        set { UserDefaults.standard.set(max(0,min(60,newValue)), forKey:"publicHourlyLimit"); notify() }
+    }
     private func processOne() async throws {
         guard let item = try DeviceVault.read(), item.phase == .active else { throw CancellationError() }
         let captured = generation
@@ -131,7 +169,9 @@ final class Contribution {
             guard powerPermits else { throw ClientError.unavailable }
         }
         try check()
-        let claim = try await ContributionAPI.post("claim", ["credential": item.credential], as: Claim.self)
+        guard hourlyLimit > 0 else { return }
+        let claim = try await ContributionAPI.post("claim", ["credential": item.credential,
+            "limits": ["hourly": hourlyLimit, "model": false] as [String:Any]], as: Claim.self)
         try check()
         guard let job = claim.job else { notify("La plataforma no tiene tareas disponibles ahora."); return }
         let result = try job.summary(now: Date())
@@ -142,6 +182,7 @@ final class Contribution {
         try Task.checkCancellation()
         guard receipt.accepted else { throw ClientError.response }
         notify("La plataforma ha verificado una tarea de este dispositivo.")
+        await refreshStats()
     }
 
     private func start(completion: @escaping (Bool) -> Void) {

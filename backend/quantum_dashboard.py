@@ -63,4 +63,9 @@ def enrich(payload, directory):
         payload["physical_learning"] = status(directory)
     except (OSError, sqlite3.Error, ValueError):
         payload["physical_learning"] = {"status": "No se pudo leer el diario de aprendizaje físico."}
+    from engines.quantum.expansion_worker import status as federation_status
+    try:
+        payload["federation"]=federation_status(directory)
+    except (OSError,sqlite3.Error,ValueError,ImportError):
+        payload["federation"]={"routes":[],"error":"Registro de ampliación no disponible"}
     return payload

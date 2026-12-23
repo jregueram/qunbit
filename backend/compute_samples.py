@@ -12,8 +12,67 @@ def empty():
     return {"window_count": 0, "last": None}
 
 
+def hp_review_ms(db, tables, owner, cutoff, now):
+    """Sum measured phases that can be linked to this account."""
+    measured = 0
+    for table in ("model_reviews", "peer_consensus"):
+        if table not in tables:
+            continue
+        scopes, args = [], []
+        if "decision_history" in tables:
+            scopes.append("""EXISTS (SELECT 1 FROM decision_history h WHERE h.rowid=r.seq
+                          AND json_extract(h.body,'$.pretrade_required.owner')=?)""")
+            args.append(owner)
+        if "peer_timings" in tables:
+            scopes.append("""EXISTS (SELECT 1 FROM peer_timings t WHERE t.seq=r.seq
+                          AND t.owner=? AND t.issued<=?)""")
+            args.extend((owner, now))
+        if scopes:
+            rows = db.execute(f"""SELECT r.started,r.finished FROM {table} r
+                WHERE r.state IN ('timely','late') AND r.finished>? AND r.finished<=?
+                AND r.finished>=r.started AND ({' OR '.join(scopes)})""", [cutoff, now, *args])
+            measured += sum(round((end - max(start, cutoff)) * 1000) for start, end in rows)
+    return measured
+
+
+def hp_controls(db, owner, cutoff, now):
+    """Count a terminal receipt once, bound to its owner's signed proposal."""
+    totals = empty()
+    receipts = db.execute("""
+        SELECT p.rowid, json_extract(h.body, '$.pretrade_consensus')
+        FROM decision_history h JOIN decision_history p
+          ON p.rowid = json_extract(h.body, '$.pretrade_consensus.seq')
+        WHERE json_extract(p.body, '$.pretrade_required.owner') = ?
+          AND json_extract(p.body, '$.pretrade_required.compute_policy') = 'hp-specialists-on-demand-v1'
+          AND json_extract(h.body, '$.pretrade_consensus.policy') = 'hp-specialists-on-demand-v1'
+          AND json_extract(p.body, '$.pretrade_required.request_id') = json_extract(h.body, '$.pretrade_consensus.request_id')
+          AND json_extract(p.body, '$.pretrade_required.digest') = json_extract(h.body, '$.pretrade_consensus.proposal_hash')
+          AND json_extract(h.body, '$.pretrade_consensus.status') = 'timely'
+          AND json_extract(h.body, '$.pretrade_consensus.hp_opinion') IN ('PASS', 'WAIT')
+        ORDER BY json_extract(h.body, '$.pretrade_consensus.finished'), h.rowid
+        """, (owner,))
+    seen = set()
+    for seq, raw in receipts:
+        result = json.loads(raw)
+        started, finished, expires = (result.get(k) for k in ("started", "finished", "expires"))
+        if (seq in seen or not all(type(t) in (float, int) for t in (started, finished, expires))
+                or not (0 < started <= finished <= min(expires, now))):
+            continue
+        seen.add(seq)
+        routing = result.get("routing_evidence") or {}
+        observed = routing.get("observed")
+        totals["last"] = dict(seq=seq, finished=finished, duration_ms=round((finished-started)*1000),
+                              opinion=result["hp_opinion"], native_only=routing.get("native_only") is True,
+                              observed=observed if type(observed) is int and observed >= 0 else None)
+        if finished > cutoff:
+            totals["window_count"] += 1
+    return totals
+
+
 def paper(db, tables, owner, cutoff, now, hp, peers):
     """Count completed paper reviews and retain each device's own last result."""
+    if "decision_history" in tables:
+        hp["controls"] = hp_controls(db, owner, cutoff, now)
     if hp.get("last_at") is not None:
         hp["paper"]["last"] = dict(seq=hp["last_seq"], finished=hp["last_at"],
                                    duration_ms=hp["last_ms"], opinion=hp["last_opinion"])
@@ -59,6 +118,11 @@ def paper(db, tables, owner, cutoff, now, hp, peers):
                         tag, received_at, ms = observed
                         sample["last_offer"].update(state=tag, observation=dict(
                             status=tag, received=received_at, duration_ms=ms))
+                        if tag == "error" and "peer_error_codes" in tables:
+                            code = db.execute("""SELECT code FROM peer_error_codes
+                                WHERE seq=? AND owner=? AND device=?""", (seq,owner,device)).fetchone()
+                            if code:
+                                sample["last_offer"]["observation"]["error_code"] = code[0]
         # A completed lease still proves an opinion on older clients that omitted time measurements.
         sample["window_count"] = db.execute("""SELECT count(*) FROM peer_leases
             WHERE owner=? AND device=? AND received>? AND received<=? AND opinion IN ('PASS','WAIT')""",

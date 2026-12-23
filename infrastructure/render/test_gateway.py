@@ -300,12 +300,20 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await req(contribution+"enroll","POST",enroll))[0],401)
         self.assertEqual((await req(contribution+"enroll","POST",enroll,member))[0],200)
         self.assertEqual((await req(contribution+"report",cookie=member))[0],401)
+        self.assertEqual((await req(contribution+"totals"))[0],401)
+        self.assertEqual((await req(contribution+"totals",cookie=member))[0],200)
+        status, _, account = await req("/api/community/email/status",cookie=member)
+        self.assertEqual(status,200)
+        self.assertEqual(json.loads(account)["role"],"member")
+        self.assertEqual((await req("/api/community/email/status",cookie=session))[0],401)
+        self.assertEqual((await req("/api/community/password/reset","POST",{"token":"bad","password":"testing-not-secret-123"}))[0],400)
+
         for asset in ("aportacion.html", "aportacion.js"):
             self.assertEqual((await req("/"+asset))[0],200)
         observed = []
         original = engine_http.app
         def observe_cookie(environ, start_response):
-            if environ.get("PATH_INFO") in (contribution+"claim", contribution+"complete", contribution+"revoke"):
+            if environ.get("PATH_INFO") in (contribution+"claim", contribution+"complete", contribution+"revoke", contribution+"stats"):
                 observed.append(environ.get("HTTP_COOKIE", ""))
             return original(environ,start_response)
         engine_http.app = observe_cookie
@@ -317,13 +325,38 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             job = json.loads(data)["job"]
             result = dict(key,id=job["id"],token=job["token"],result=distributed.summarize([9,-4,0]))
             self.assertEqual((await req(contribution+"complete","POST",result))[0],200)
+            status, _, data = await req(contribution+"stats","POST",key,member+"; "+session)
+            self.assertEqual((status,json.loads(data)["mine"]["returns"]),(200,3))
+            status, _, data = await req(contribution+"totals",cookie=member)
+            self.assertEqual((status,json.loads(data)["global_total"]["tasks"]),(200,1))
+            self.assertIsNone(json.loads(data)["mine"])
             status, _, data = await req(contribution+"report",cookie=session)
             self.assertEqual((status,json.loads(data)["devices"][0]["verified_returns_24h"]),(200,3))
             self.assertEqual((await req(contribution+"report","POST",{"after":"0"*24},session))[0],200)
             self.assertEqual((await req(contribution+"report","POST",{"after":"0"*24},member))[0],401)
             self.assertEqual((await req(contribution+"revoke","POST",key))[0],200)
             self.assertEqual((await req(contribution+"claim","POST",key))[0],401)
-            self.assertEqual(observed,["","","",""])
+            self.assertEqual(observed,["","","","",""])
+            # Dedicated web node through the gateway. A community session
+            # enrolls the browser, then raw credentials stay off work cookies.
+            from backend import research_pool as research
+            key={"credential":secrets.token_hex(32)}
+            web=dict(**key,consent=True,family="web",cores="5-8")
+            self.assertEqual((await req(contribution+"enroll","POST",web,member))[0],200)
+            rows=[[1,0,2],[1,0,2],[4,4,5]]
+            distributed.queue.submit(store,distributed.POOL,research.NEWS,{"rows":rows,"internal":"private"})
+            claim_payload=dict(**key,limits={"model":False,"hourly":1200},research_v1=True)
+            status, _, raw = await req(contribution+"claim","POST",claim_payload,member+"; "+session)
+            self.assertEqual(status,200)
+            item=json.loads(raw)["job"]
+            self.assertEqual(item["payload"],{"rows":rows})
+            done=dict(**key,id=item["id"],token=item["token"],result=research.news_result(rows))
+            self.assertEqual((await req(contribution+"complete","POST",done))[0],200)
+            status, _, raw = await req(contribution+"report",cookie=session)
+            self.assertEqual((status,json.loads(raw)["research"]["news"]["similar_pairs"]),(200,1))
+            self.assertEqual((await req(contribution+"report",cookie=member))[0],401)
+            self.assertEqual((await req(contribution+"revoke","POST",key))[0],200)
+            self.assertEqual(observed[5:],["","",""])
         finally:
             engine_http.app = original
         self.assertEqual((await req("/api/state", cookie=member))[0], 401)
@@ -343,6 +376,11 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 200)
             cookie = hdr["Set-Cookie"].split(";")[0]
             private_cookies.append(cookie)
+            capital=50000 if label=="Primera" else 120000
+            status, _, data = await req("/api/community/capital","POST",{"capital_cents":capital},cookie)
+            self.assertEqual((status,json.loads(data)["capital_chf"],json.loads(data)["cash_chf"]),(200,capital/100,capital/100))
+            self.assertEqual((await req("/api/community/capital","POST",{"capital_cents":10000},cookie))[0],409)
+            self.assertEqual((await req("/api/community/capital","POST",{"capital_cents":10000},session))[0],401)
             status, _, _ = await req("/api/community/finance","POST",{
                 "action":"account", "id":"same", "name":label, "currency":"CHF",
                 "opening":"1.00", "kind":"cash", "date":"2026-01-01"},cookie)

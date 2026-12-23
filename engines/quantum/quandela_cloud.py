@@ -37,9 +37,10 @@ def _result(backend, state, reason, **observed):
 class QuandelaCloud:
     """Uses the two GET processor paths from Perceval 1.3.2 and the job availability GET."""
 
-    def readiness(self):
+    def readiness(self, *, platform=None):
         token = os.environ.get("QUNBIT_QUANDELA_TOKEN", "").strip()
-        platform = os.environ.get("QUNBIT_QUANDELA_PLATFORM", "").strip()
+        if platform is None:
+            platform = os.environ.get("QUNBIT_QUANDELA_PLATFORM", "").strip()
         valid_name = PLATFORM.fullmatch(platform)
         if not token:
             return _result(

@@ -132,6 +132,26 @@ class LiveMonitor(unittest.TestCase):
         self.assertEqual(two.poll(), 0)  # Normal EOF from the owning process.
         self.assertFalse(owner.thread.is_alive())
 
+    def test_watchdog_respects_clean_user_exit(self):
+        spawned = Queue()
+        def closing_console(directory):
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(.15)"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            spawned.put(proc)
+            return proc
+        owner = monitor.Monitor(self.directory, None, spawn=closing_console, interval=.04)
+        try:
+            owner.start()
+            one = spawned.get(timeout=4)
+            self.assertEqual(one.wait(timeout=4), 0)
+            self.assertTrue(owner.stop.wait(4))
+            self.assertTrue(spawned.empty())
+        finally:
+            owner.close()
+
     @unittest.skipUnless(
         sys.platform == "win32", "Sólo Windows ofrece el registro de ventanas."
     )

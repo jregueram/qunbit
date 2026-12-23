@@ -38,7 +38,8 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from backend.desktop_app import confirm_start, open_panel
-from infrastructure.render.launch import request_reconnect, start_if_configured
+from infrastructure.tailscale.launch import owner_profile, start_if_configured
+from infrastructure.tailscale.bridge import valid_origin
 from scripts.performance_watchers import resume as resume_performance_watchers
 
 ROOT = Path(__file__).resolve().parent
@@ -130,25 +131,20 @@ def run(argv=None):
     parser.add_argument("--solo-motor", action="store_true", help="Arranque sin interfaz para mantenimiento")
     parser.add_argument("--abrir-panel", action="store_true", help="Abrir el panel por solicitud expresa")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    target = (
-        os.getenv("QUNBIT_PUBLIC_ORIGIN")
-        or (ROOT / "config/public-origin.txt").read_text(encoding="utf-8").strip()
-    )
+    configured = (ROOT / "config/public-origin.txt").read_text(encoding="utf-8").strip()
+    owner = owner_profile(ROOT, configured) is not None
+    # The approved local owner's Tailnet identity wins over a stale process override.
+    target = configured if owner else (os.getenv("QUNBIT_PUBLIC_ORIGIN") or configured)
     if target:
-        target = verified_origin(target)
-    profile = ROOT / ".tools/qunbit-render"
-    relay = ""
-    if (profile / "device.token").is_file() and (profile / "origin.txt").is_file():
-        relay = verified_origin(
-            (profile / "origin.txt").read_text(encoding="ascii").strip()
-        )
-    local = not target or target == relay
+        target = valid_origin(target)
+    relay = target if owner else ""
+    local = not target or owner
     if not (args.solo_motor or args.abrir_panel) and not confirm_start(local):
         return
     if local:
         start_local_services()
         if relay:
-            start_if_configured()
+            start_if_configured(ROOT, relay)
     if args.solo_motor and local:
         try:
             wait_for_shutdown()
@@ -157,7 +153,8 @@ def run(argv=None):
     elif not args.solo_motor:
         try:
             open_panel(LOCAL_ORIGIN if local else target, local=local, relay=relay if local else "",
-                       profile=ROOT / ".tools/qunbit-desktop/webview2", reconnect=request_reconnect)
+                       profile=ROOT / ".tools/qunbit-desktop/webview2",
+                       reconnect=lambda: start_if_configured(ROOT, relay) if relay else False)
         finally:
             shutdown()
 

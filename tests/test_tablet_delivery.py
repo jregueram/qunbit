@@ -63,6 +63,11 @@ class TabletDelivery(unittest.TestCase):
         self.assertEqual(json.loads(receipt.read_bytes()),self.meta)
 
     def test_both_enrollments_have_independent_identity_receipts_and_retries(self):
+        # This temporary journal must acquire its own real test authority,
+        # not inherit the unrelated production guard delegation.
+        import os
+        from scripts.specialized_maintenance import detached_env
+        self.enterContext(patch.dict(os.environ, detached_env(), clear=True))
         data=self.root/"data/qunbit-v02"
         data.mkdir(parents=True)
         (data/"verified-android-release.json").write_text(json.dumps(self.meta))

@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED
 TAG = "b12986"
 DIGEST = "20dd938f647f10974b6b2928410017fcf908076c685f53f8a784c6c3d3a2981f"
 URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/llama-{TAG}-bin-android-arm64.tar.gz"
-NAMES = ("llama-completion","libllama-completion-impl.so","libllama-common.so","libmtmd.so",
+NAMES = ("llama-completion","llama-tokenize","libllama-completion-impl.so","libllama-common.so","libmtmd.so",
          "libllama.so","libggml-base.so","libggml.so","libggml-cpu-android_armv8.0_1.so")
 
 
@@ -40,5 +40,5 @@ def package(apk):
         for name in (*NAMES,"LICENSE"):
             stream=archive.extractfile(f"llama-{TAG}/{name}")
             target=("assets/licenses/llama.cpp.txt" if name=="LICENSE" else
-                    "lib/arm64-v8a/"+("libqwen-runner.so" if name=="llama-completion" else name))
+                    "lib/arm64-v8a/"+({"llama-completion":"libqwen-runner.so","llama-tokenize":"libqwen-tokenizer.so"}.get(name,name)))
             apk.writestr(target,stream.read(),compress_type=ZIP_DEFLATED)

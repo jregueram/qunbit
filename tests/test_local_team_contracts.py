@@ -11,10 +11,11 @@ from engines.inference import ai_team, central_engine, collaboration, ollama_loc
 
 class LocalTeamContracts(unittest.TestCase):
     def test_only_a_short_report_changes_reasoning_settings(self):
-        def respond(endpoint, payload):
+        def respond(endpoint, payload, *, timeout=600):
+            self.assertGreater(timeout,0)
             return {"model": payload["model"], "message": {"content": "ok"}}
 
-        with patch.object(ollama_local, "compute_slot", nullcontext), patch.object(
+        with patch.object(ollama_local, "compute_slot", lambda **kw: nullcontext()), patch.object(
             ollama_local, "request", side_effect=respond
         ) as provider:
             for task, concise, expected in (

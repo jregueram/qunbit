@@ -29,10 +29,15 @@ def check_capital_layout(page):
       const board = document.querySelector('#priority-panels');
       const [balance, chat, compute, analysis] = ['.capital-sheet','#qwen-widget','.compute-share','.priority-analysis']
         .map(sel => board.querySelector(sel).getBoundingClientRect());
-      const metrics = board.querySelector('.capital-sheet > .metrics').getBoundingClientRect();
+      // P&L notes and the equity plot now follow the metrics. Measure the last
+      // visible content edge, so only genuinely blank space counts as unused.
+      const sheet = board.querySelector('.capital-sheet');
+      const contentBottom = Math.max(...Array.from(sheet.children)
+        .filter(el => el.getClientRects().length)
+        .map(el => el.getBoundingClientRect().bottom));
       const padding = parseFloat(getComputedStyle(board.querySelector('.capital-sheet')).paddingBottom);
       return { width: innerWidth, balance: Math.round(balance.height), chat: Math.round(chat.height),
-        unused: Math.round(balance.bottom-metrics.bottom-padding), gap: Math.round(compute.top-balance.bottom),
+        unused: Math.round(balance.bottom-contentBottom-padding), gap: Math.round(compute.top-balance.bottom),
         gapBelowChat: Math.round(compute.top-chat.bottom), analysisGap: Math.round(analysis.top-compute.bottom),
         shareIsBelowBalance: Math.abs(balance.left-compute.left)<2, parallel: chat.left>=balance.right,
         overflow: document.documentElement.scrollWidth-innerWidth };
@@ -54,7 +59,7 @@ def check_capital_layout(page):
     page.set_viewport_size(original)
 
 
-def check(browser, route_name, state, stats):
+def check(browser, route_name, state, stats, personal):
     version = [0]
     errors = []
     with browser.new_context(viewport={"width": 1000, "height": 800},
@@ -75,13 +80,13 @@ def check(browser, route_name, state, stats):
                 "me": {"email": "reader@example.test"},
                 "state": dict(state, qwen_chat_revision=version[0], qwen_decision_revision=1),
                 "stats": stats, "agents": [], "watch": [],
-                "personal-finance": {"accounts": [], "movements": [], "plans": [], "currencies": {"CHF": 2}},
+                "personal-finance": personal,
                 "markets": {"items": [], "total": 0},
             }.get(key[5:], {})
             if key == "/api/qwen":
                 data = {"items": [], "devices": [], "audit": {}, "rules": [], "jobs": [],
                         "proposals": [], "decisions": [], "recent": [], "busy": False,
-                        "chat": turns(version[0])}
+                        "unavailable_turns": 3, "chat": turns(version[0])}
                 if (route.request.post_data_json or {}).get("action") == "activity":
                     items = [dict(id=str(i), at=1700000000-i, kind="paper",
                                   title="Revisión de prueba", detail="Actividad de la cartera simulada. " * 12)
@@ -98,6 +103,7 @@ def check(browser, route_name, state, stats):
         except AssertionError:
             print(route_name, "render errors:", errors, "view:", page.locator("#view").inner_text()[:500], flush=True)
             raise
+        expect(page.get_by_text("Los mensajes originales se conservan.", exact=False)).to_be_visible()
         expect(log.locator("article").nth(1).locator("strong")).to_have_text("qwen3.5:4b")
         expect(log.locator("article").nth(3).locator("strong")).to_have_text("gpt-oss:20b")
         if route_name == "resumen":
@@ -151,9 +157,11 @@ def main():
             state, stats = engine.state(), engine.stats()
         finally:
             registry.close()
+        from backend.personal_api import serve
+        personal = serve(folder, "test", "GET", {}, {})
         with pw.chromium.launch(channel="msedge", headless=True) as browser:
             for route in sys.argv[1:] or ("resumen", "inicio"):
-                check(browser, route, state, stats)
+                check(browser, route, state, stats, personal)
 
 
 if __name__ == "__main__":

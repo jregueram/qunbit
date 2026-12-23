@@ -1,7 +1,7 @@
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase, mock
-from contextlib import closing
+from contextlib import closing, nullcontext
 import sqlite3
 import time
 from scripts import health_interval as monitor
@@ -23,6 +23,8 @@ class HalfHourHealth(TestCase):
                     INSERT INTO market_fills VALUES('sell');""")
                 connection.execute("INSERT INTO cycles VALUES(1, ?, 9000, 2)", (time.time(),))
             with (mock.patch.object(monitor, "DATA", directory), mock.patch.object(monitor, "config", return_value={}),
+                  mock.patch.object(monitor, "qpu_health", return_value={"healthy": True}),
+                  mock.patch.object(monitor, "specialized_operation", return_value=nullcontext(mock.Mock(acquired=True, operation_id="fixture"))),
                   mock.patch.object(monitor, "start_module") as start):
                 first = monitor.sample({})
                 self.assertEqual(first["ledger"]["equity_chf"], 90)
@@ -35,7 +37,9 @@ class HalfHourHealth(TestCase):
         local = dict(ai_engine_version="2026.12.6.12", release_version="2.0.0-beta.23", allocation_profile="autonomous_paper")
         remote = dict(ai_engine_version=local["ai_engine_version"], engine_connected=True)
         with (mock.patch.object(monitor, "ledger", return_value=dict(age_seconds=2,halted=False)),
-              mock.patch.object(monitor, "start_module") as start):
+              mock.patch.object(monitor, "qpu_health", return_value={"healthy": True}),
+                  mock.patch.object(monitor, "specialized_operation", return_value=nullcontext(mock.Mock(acquired=True, operation_id="fixture"))),
+                  mock.patch.object(monitor, "start_module") as start):
             for remote_version, issues in [(local["ai_engine_version"], []), ("old", ["versiones_sin_conciliar"])]:
                 with mock.patch.object(monitor, "config", side_effect=[local, dict(remote, ai_engine_version=remote_version)]):
                     self.assertEqual(monitor.sample({})["issues"], issues)

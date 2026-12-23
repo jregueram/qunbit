@@ -8,7 +8,7 @@ from engines.quantum.quandela_cloud import HOST
 from engines.quantum.quandela_photonic import build_photonic_circuit
 
 
-def payload(spec, tag, shots):
+def payload(spec, tag, shots, platform="qpu:belenos"):
     from perceval import BasicState
     from perceval.algorithm import Sampler
     from perceval.providers.quandela.rpc_handler import RPCHandler
@@ -21,7 +21,9 @@ def payload(spec, tag, shots):
         def create_job(self, data):
             raise Prepared(data)
 
-    rpc = CompileOnly("qpu:belenos", HOST, os.environ["QUNBIT_QUANDELA_TOKEN"])
+    if platform not in ("qpu:ascella", "qpu:belenos"):
+        raise ValueError("Plataforma Explorer desconocida.")
+    rpc = CompileOnly(platform, HOST, os.environ["QUNBIT_QUANDELA_TOKEN"])
     processor = RemoteProcessor(rpc_handler=rpc)
     circuit = build_photonic_circuit(spec)
     processor.set_circuit(circuit)
@@ -43,5 +45,5 @@ if __name__ == "__main__":
 
         output = decode_response(data["result"], data["modes"])
     else:
-        output = payload(data["spec"], data["tag"], data["shots"])
+        output = payload(data["spec"], data["tag"], data["shots"], data.get("platform", "qpu:belenos"))
     print(json.dumps(output, allow_nan=False))

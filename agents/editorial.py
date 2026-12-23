@@ -17,6 +17,13 @@ MARKET_FEEDS = {
     "economy_le_monde": ("Le Monde", "www.lemonde.fr", "https://www.lemonde.fr/en/economy/rss_full.xml"),
     "markets_coindesk": ("CoinDesk", "www.coindesk.com", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
 }
+# Isolated from global sentiment. These feeds drive issuer reviews only.
+ISSUER_FEEDS = {
+    "tech_cnbc": ("CNBC", "www.cnbc.com", "https://www.cnbc.com/id/19854910/device/rss/rss.html"),
+    "stocks_marketwatch": ("MarketWatch", "www.marketwatch.com", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    "issuer_nvidia": ("NVIDIA", "blogs.nvidia.com", "https://nvidianews.nvidia.com/releases.xml"),
+}
+RSS_FEEDS = {**MARKET_FEEDS, **ISSUER_FEEDS}
 MARKET_MAX_AGE_S = 24 * 3600
 MEDIA = "{http://search.yahoo.com/mrss/}"
 

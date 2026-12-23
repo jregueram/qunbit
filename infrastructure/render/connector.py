@@ -29,7 +29,7 @@ READS = {
               "learning/evidence", "hybrid/capabilities", "quantum/orchestration", "committee/opportunities", "codex-cycle", "qwen")
 }
 READS.update(("/api/personal-finance", "/api/community/finance"))
-READS.update("/api/community/" + name for name in ("me", "feed", "ranking"))
+READS.update("/api/community/" + name for name in ("me", "feed", "ranking", "paper-chart"))
 WRITES = {
     "/api/" + p
     for p in ("codex-cycle", "qwen", "export/json", "login", "logout", "control", "paper-fund", "watch", "watch/refresh","market-order/preview","market-order/execute")
@@ -37,13 +37,20 @@ WRITES = {
 WRITES.update(("/api/personal-finance", "/api/community/finance"))
 WRITES.update(
     "/api/community/" + name
-    for name in ("register", "login", "logout", "like", "post", "allocation")
+    for name in ("register", "login", "logout", "like", "post", "allocation", "capital")
 )
 CONTRIBUTION_ENROLL = "/api/contributions/enroll"
-CONTRIBUTION_WORK = {"/api/contributions/" + name for name in ("claim", "complete", "revoke")}
+CONTRIBUTION_WORK = {"/api/contributions/" + name for name in ("claim", "complete", "revoke", "stats")}
+CONTRIBUTION_WORK.update("/api/cluster/" + name for name in ("enroll", "claim", "complete"))
+READS.add("/api/cluster/status")
+WRITES.update(("/api/cluster/pair", "/api/cluster/control"))
 READS.add("/api/contributions/report")
+READS.add("/api/contributions/totals")
 WRITES.add("/api/contributions/report")
 WRITES.update(CONTRIBUTION_WORK | {CONTRIBUTION_ENROLL})
+PUBLIC_ACCOUNT = {"/api/community/" + name for name in ("email/verify","password/request","password/reset")}
+READS.add("/api/community/email/status")
+WRITES.update(PUBLIC_ACCOUNT | {"/api/community/email/request"})
 OPENS_SESSION = {"/api/login", "/api/community/login", "/api/community/register"}
 PHOTO = re.compile(r"/api/(?:news|community)/photo/[a-f0-9]{64}", re.ASCII)
 FINANCE_MONTH = re.compile(r"/api/(?:personal-finance|community/finance)\?month=[0-9]{4}-(?:0[1-9]|1[0-2])", re.ASCII)
@@ -164,13 +171,13 @@ def dispatch(message, upstream=UPSTREAM):
         return failure(identifier, 404, "Recurso desconocido")
     if not isinstance(session, str) or (session and not TOKEN.fullmatch(session)):
         return failure(identifier, 401, "Sesión inválida")
-    if path != "/api/config" and path not in OPENS_SESSION and path not in CONTRIBUTION_WORK and not session:
+    if path != "/api/config" and path not in OPENS_SESSION and path not in CONTRIBUTION_WORK and path not in PUBLIC_ACCOUNT and not session:
         return failure(identifier, 401, "Inicia sesión con tu correo y contraseña")
     host = f"{upstream[0]}:{upstream[1]}"
     headers = {"Host": host, "Accept": "application/json", "Connection": "close"}
-    social = path.startswith("/api/community/") or (path == CONTRIBUTION_ENROLL and message.get("member_enroll") is True)
+    social = path.startswith("/api/community/") or (path in (CONTRIBUTION_ENROLL,"/api/contributions/totals") and message.get("member_enroll") is True)
     cookie = "qunbit-community" if social else "qunbit-session"
-    if session and path not in CONTRIBUTION_WORK:
+    if session and path not in CONTRIBUTION_WORK and path not in PUBLIC_ACCOUNT:
         headers["Cookie"] = f"{cookie}={session}"
     body = None
     if method == "POST":

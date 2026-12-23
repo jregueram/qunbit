@@ -16,6 +16,26 @@ final class AndroidReceipt {
     private static long next;
     private static boolean sending;
 
+    /** One-time response to an authorized system dumpsys request on an already-running component. */
+    static boolean usbProof(Context context, java.io.PrintWriter output, String[] args) {
+        if (args == null || args.length != 2 || !"qunbit-usb-proof".equals(args[0])) return false;
+        if (args[1] == null || !args[1].matches("[a-f0-9]{64}")) return true;
+        // Never create or expose an installation id during a read-only health observation.
+        String id = context.getSharedPreferences("qwen-installation", Context.MODE_PRIVATE).getString("id", null);
+        if (id == null) return true;
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(id.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+            byte[] proof = mac.doFinal(("Qunbit USB health v1:" + args[1]).getBytes(StandardCharsets.US_ASCII));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : proof) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+            output.println("QUNBIT_USB_PROOF=" + hex);
+        } catch (java.security.GeneralSecurityException unavailable) {
+            // No proof is preferable to attributing this phone by its model.
+        }
+        return true;
+    }
+
     static synchronized void kick(Context context) {
         long now = SystemClock.elapsedRealtime();
         if (sending || now < next) return;

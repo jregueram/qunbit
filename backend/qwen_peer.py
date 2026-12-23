@@ -107,7 +107,13 @@ def await_pretrade(directory, request_id, decision, clock=time.time, *, sleep=ti
     started=clock()
     if not decision["at"]<=started<end:
         return close("wait","La propuesta ha caducado o su fecha es futura.")
-    owner,devices=_optional_devices(directory)
+    # The unified wallet has a single authority. Its journal must never depend
+    # on mobile presence, the roster file, outstanding leases or legacy votes.
+    if (decision.get("evidence") or {}).get("route") == "native_epoch_rehearsal":
+        owner, devices = None, []
+        proof["peer_review"] = "hp_only"
+    else:
+        owner,devices=_optional_devices(directory)
     required=dict(owner=owner,devices=devices,digest=digest,request_id=request_id,compute_policy=routing.POLICY)
     pending=dict(decision,action="pending",pretrade_required=required)
     if not store(pending):
@@ -142,7 +148,28 @@ def await_pretrade(directory, request_id, decision, clock=time.time, *, sleep=ti
         if opinion=="PASS" and not routing.matches(directory,request_id,proof):
             proof.update(status="invalid",hp_opinion=None)
             return close("wait","La huella del recibo no coincide con la propuesta original.")
-        # Android can still claim and finish the pending paper record asynchronously; it has no vote gate.
+        if opinion=="PASS" and decision.get("side")=="buy" and devices:
+            from backend.peer_priority119 import earlier
+            state,votes=earlier(directory,decision,owner,devices,row[0],finished)
+            proof.update(peer_review=state,votes=votes,finished=clock())
+            if proof["finished"]>=end:
+                proof["status"]="expired"
+                return close("wait","Propuesta caducada durante la consulta.")
+            if state=="defer":
+                return close("wait","Analisis movil solicitado. Revaluar con un libro nuevo.")
+            if state=="veto":
+                return close("wait","Un dispositivo recomienda esperar con esta vela.")
+        if opinion=="PASS" and decision.get("physical") and proof.get("peer_review")=="hp_only":
+            from backend.physical_guard import contrast
+            pair=contrast(decision,clock())
+            if pair:
+                base=dict(decision,physical=[],evidence=dict(decision["evidence"]))
+                base["evidence"].pop("quantum_review",None)
+                control=routing.review(directory,request_id,base,started,proposal_hash(request_id,base),enqueue=False)
+                proof["without_physical"]=control
+                if control["opinion"]=="PASS" and clock()<min(end,decision["evidence"]["quantum_review"]["expires"]):
+                    proof["physical_comparison"]=pair
+                return close("wait","El objetivo de compra supera el límite físico verificado. Revaluar con datos nuevos.")
         return close("pass" if opinion=="PASS" else "wait",receipt["reason"])
     except (sqlite3.Error,OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         log.error("Verificación del recibo paper fallida: %s",type(exc).__name__)
@@ -164,6 +191,8 @@ def schema(db):
         seq INTEGER,owner TEXT,device TEXT,status TEXT NOT NULL,received REAL NOT NULL,inference_ms INTEGER,
         PRIMARY KEY(seq,owner,device))""")
     db.execute("CREATE INDEX IF NOT EXISTS peer_timing_window ON peer_timings(owner,completed)")
+    db.execute("""CREATE TABLE IF NOT EXISTS peer_error_codes(
+        seq INTEGER,owner TEXT,device TEXT,code TEXT NOT NULL,PRIMARY KEY(seq,owner,device))""")
     db.execute("""CREATE INDEX IF NOT EXISTS last_device_offer
         ON peer_timings(owner,device,issued DESC,seq DESC)""")
     db.execute("""CREATE INDEX IF NOT EXISTS last_device_review
@@ -206,7 +235,9 @@ def compute_share(directory, owner, now):
         with closing(sqlite3.connect(presence.resolve().as_uri()+"?mode=ro", uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='devices'").fetchone():
                 for device, model, seen in db.execute("SELECT device,model,last_seen FROM devices WHERE owner=? ORDER BY device", (owner,)):
-                    peers[device] = dict(device=device, name=(model or "Android")+" · "+device[-6:],
+                    from backend import mobile_capacity
+                    capacity=mobile_capacity.get(db,json.dumps([owner,device],separators=(",",":")),now)
+                    peers[device] = dict(device=device, capacity=capacity, name=(model or "Android")+" · "+device[-6:],
                                          online=0 <= now-seen <= 90, ms=0, unmeasured=0, last_seen=seen)
     hp = dict(device="server", name="HP · servidor", online=True, ms=0, unmeasured=0, last_seen=now)
     for row in (hp, *peers.values()):
@@ -256,12 +287,7 @@ def compute_share(directory, owner, now):
                 group_ms = sum(row["last_ms"] for row in group)
                 for row in group:
                     row["last_pct"] = round(row["last_ms"]*100/group_ms,1) if group_ms else None
-            for table in ("model_reviews", "peer_consensus"):
-                if table in tables:
-                    for start, end in db.execute(f"""SELECT started,finished FROM {table}
-                        WHERE state IN ('timely','late') AND finished>? AND finished<=?
-                        AND finished>=started""", (cutoff, now)):
-                        hp["ms"] += round((end-max(start, cutoff))*1000)
+            hp["ms"] = compute_samples.hp_review_ms(db, tables, owner, cutoff, now)
             compute_samples.paper(db, tables, owner, cutoff, now, hp, peers)
     compute_samples.general(directory, owner, cutoff, now, hp, peers)
     devices = [hp, *peers.values()]
@@ -275,7 +301,7 @@ def lease_token(seed,seq,owner,device):
     return hmac.new(bytes.fromhex(seed),json.dumps([str(seq),owner,device]).encode(),hashlib.sha256).hexdigest()
 
 
-def note_ready(directory,owner,device,name,now):
+def note_ready(directory,owner,device,name,now,capacity=None):
     # A missing decision file is normal before the first paper opportunity.
     # Keeping presence separate avoids creating a misleading empty order journal.
     with closing(sqlite3.connect(directory/"qwen-devices.sqlite3",timeout=1)) as db,db:
@@ -285,6 +311,9 @@ def note_ready(directory,owner,device,name,now):
                     model=coalesce(excluded.model,devices.model),last_seen=excluded.last_seen
                     WHERE devices.last_seen<=excluded.last_seen-30 OR (excluded.model IS NOT NULL AND devices.model IS NOT excluded.model)""",
                    (owner,device,name,now,now))
+        if capacity is not None:
+            from backend import mobile_capacity
+            mobile_capacity.save(db,json.dumps([owner,device],separators=(",",":")),capacity,now)
 
 
 def rendered(directory,owner,device,body,now):
@@ -314,7 +343,11 @@ def rendered(directory,owner,device,body,now):
     return {"accepted":True}
 
 
-def record_observation(db, owner, device, task, status, now, duration, expires):
+PEER_ERROR_CODES=frozenset({"context_limit","input_limit","runner_timeout","runner_failure","invalid_output",
+                            "device_busy","model_missing","unsupported","local_io"})
+
+
+def record_observation(db, owner, device, task, status, now, duration, expires, error_code=None):
     prior = db.execute("SELECT status FROM peer_observations WHERE seq=? AND owner=? AND device=?",
                        (task,owner,device)).fetchone()
     if prior:
@@ -332,18 +365,29 @@ def record_observation(db, owner, device, task, status, now, duration, expires):
         raise Denied(409,"La reserva sigue abierta.")
     measured = duration if duration is not None and duration <= round((now-timing[0])*1000) else None
     db.execute("INSERT INTO peer_observations VALUES(?,?,?,?,?,?)", (task,owner,device,status,now,measured))
+    if error_code:
+        db.execute("INSERT INTO peer_error_codes VALUES(?,?,?,?)",(task,owner,device,error_code))
     return {"accepted":True}
 
 
-def request(directory,owner,body,now):
+def request(directory,owner,body,now,*,public_only=False):
     action=body["action"]
     device=body.get("device_id")
     if not isinstance(device,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",device):
         raise Denied(400,"Dispositivo no válido.")
     if action=="peer_render":return rendered(directory,owner,device,body,now)
+    # Legacy clients may still report abstention or errors on a pre-upgrade
+    # lease. These diagnostics cannot express an opinion or grant authority.
+    if public_only and action not in ("peer_task", "peer_observation"):
+        raise Denied(409,"El HP gestiona las órdenes. El equipo solo admite cálculos públicos.")
     keys={"action","device_id"} if action=="peer_task" else {"action","device_id","token","task_id","opinion"}
     if action=="peer_observation":
         keys={"action","device_id","task_id","token","status"}
+        if "error_code" in body:
+            if (body.get("status")!="error" or not isinstance(body["error_code"],str)
+                    or body["error_code"] not in PEER_ERROR_CODES):
+                raise Denied(400,"Codigo de error local no valido.")
+            keys.add("error_code")
     duration=body.get("inference_ms")
     if action in ("peer_vote","peer_observation") and "inference_ms" in body:
         if type(duration) is not int or not 1<=duration<=300000:
@@ -354,9 +398,18 @@ def request(directory,owner,body,now):
         if not isinstance(name,str) or not 1<=len(name)<=100 or not name.isprintable():
             raise Denied(400,"Modelo de dispositivo no válido.")
         keys.add("device_name")
+    capacity=None
+    if action=="peer_task" and "capacity" in body:
+        from backend.mobile_capacity import normalize
+        capacity=normalize(body["capacity"])
+        keys.add("capacity")
     if set(body)!=keys:
         raise Denied(400,"Solicitud incompleta.")
-    if action=="peer_task":note_ready(directory,owner,device,name,now)
+    if action=="peer_task":
+        note_ready(directory,owner,device,name,now,capacity)
+        # A heartbeat must not lock or even open the order journal.
+        if public_only or (capacity is not None and not capacity["input_token_budget"]):
+            return {"task":None}
     path=directory/"qwen-final.sqlite3"
     if not path.is_file():
         if action=="peer_task":return {"task":None}
@@ -374,11 +427,17 @@ def request(directory,owner,body,now):
                 AND NOT EXISTS(SELECT 1 FROM peer_observations o WHERE o.seq=h.rowid AND o.owner=? AND o.device=?)
                 ORDER BY rowid DESC LIMIT 32""",(owner,device,owner,device)):
                 facts=json.loads(body_json)
+                if (facts.get("evidence") or {}).get("route") == "native_epoch_rehearsal":
+                    continue
                 required=facts.get("pretrade_required")
                 if facts.get("pretrade_consensus") or (required and (owner!=required["owner"] or device not in required["devices"])):
                     continue
                 until=expiry(facts)
                 if not facts.get("evidence") or not facts["at"]<=now<until:continue
+                from backend.mobile_review import mobile_prompt
+                prompt=mobile_prompt(facts,body_json,until,max_bytes=(min(4000,max(0,capacity["input_token_budget"]-320)) if capacity else 1450))
+                if prompt is None:
+                    continue
                 db.execute("INSERT OR IGNORE INTO peer_leases VALUES(?,?,?,?,?,NULL,NULL)",
                            (seq,owner,device,secrets.token_hex(32),until))
                 seed=db.execute("SELECT lease_key FROM peer_leases WHERE seq=? AND owner=? AND device=?",(seq,owner,device)).fetchone()[0]
@@ -386,7 +445,7 @@ def request(directory,owner,body,now):
                            (seq,owner,device,now))
                 token=lease_token(seed,seq,owner,device)
                 return {"task":dict(id=str(seq),expires=until,token=token,
-                    prompt="Revisa esta propuesta paper. Responde solo PASS para mantenerla o WAIT para aplazarla. Datos: "+body_json)}
+                    prompt=prompt,diagnostics_version=1)}
             return {"task":None}
         task,token,opinion=body["task_id"],body["token"],body.get("opinion")
         status=body.get("status")
@@ -401,7 +460,7 @@ def request(directory,owner,body,now):
         if action=="peer_observation":
             if row[2] is not None:
                 raise Denied(409,"Ya se recibi? un dictamen para esta reserva.")
-            return record_observation(db,owner,device,task,status,now,duration,row[1])
+            return record_observation(db,owner,device,task,status,now,duration,row[1],body.get("error_code"))
         if row[2]==opinion:return {"accepted":True}
         if db.execute("SELECT 1 FROM peer_observations WHERE seq=? AND owner=? AND device=?",
                       (task,owner,device)).fetchone():

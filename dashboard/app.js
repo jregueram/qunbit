@@ -47,7 +47,9 @@
     previousRoute = "",
     fundIntent = null;
   let config = { registration_available: false },
+    configLoaded = false,
     lastOk = null;
+  let auxiliarySync = [];
   let latestNews = null,
     newsChecked = 0,
     newsEpoch = -1;
@@ -57,9 +59,11 @@
   const engineUnavailable = "El portal responde, pero ha perdido la conexión con el motor del HP. Se volverá a comprobar.";
   function updateLiveResult(field) {
     if (!field) return;
-    field.textContent = state?.asof && Number.isFinite(state.pnl_chf)
-      ? (online ? "Resultado paper en la última valoración" : "Última valoración guardada")
-        + " · " + timestamp(state.asof) + " · " + format(state.pnl_chf, francs)
+    const p=state?.native_portfolio||state?.display_portfolio;
+    const pnl=p?.pnl_since_cutover_usd??p?.pnl_usd_mark;
+    field.textContent = state?.asof && pnl!=null && Number.isFinite(Number(pnl))
+      ? (online ? (state?.native_portfolio ? "Variación paper al bid en USD" : "Resultado paper en la última valoración USD") : "Última valoración guardada")
+        + " · " + timestamp(state.asof) + " · " + format(pnl, UI.dollars)
       : "Esperando una valoración de la cartera paper.";
   }
   function marketComputeSection() {
@@ -146,28 +150,106 @@
     }
     return {section, draw};
   }
+  function teamCapacitySection() {
+    const box=node("section",null,"team-capacity");
+    const title=node("h3","Trabajo por equipo");
+    const status=node("p","Consultando recibos del equipo…","team-live-status");
+    const metrics=node("dl",null,"team-capacity-metrics");
+    const list=node("div",null,"team-capacity-devices");
+    const note=node("small","Cada registro de cómputo cuenta una vez, aunque use varios hilos. El contacto indica presencia. Un equipo puede estar disponible sin recibir tareas. Una tarea puede resumir varias variaciones de precio. La IA y los lotes privados se muestran aparte.");
+    const breakdown=node("div",null,"team-capacity-devices");
+    box.append(title,status,metrics,breakdown,list,note);
+    const n=v=>Number.isFinite(v)?new Intl.NumberFormat("es-ES",{maximumFractionDigits:2}).format(v):"—";
+    function draw(data,failed=false) {
+      if(failed || !data || !Array.isArray(data.devices) || data.sources?.queue!==true || data.sources?.volunteers!==true || data.sources?.cluster!==true || !data.kinds_5m) {
+        status.textContent="Medición no disponible o incompleta. No se afirma que la red esté parada.";
+        box.dataset.stale="true";metrics.replaceChildren();breakdown.replaceChildren();list.replaceChildren();return;
+      }
+      box.dataset.stale="false";
+      const t=data.totals_5m || {},h=data.totals_24h||{};
+      status.textContent="ZBook · "+new Date(data.as_of*1000).toLocaleTimeString("es-ES")+" · últimos 5 min";
+      metrics.replaceChildren();list.replaceChildren();
+      for(const [label,value] of [
+        ["Con contacto en 90 s, incluido el ZBook",data.recent_devices],
+        ["Equipos de cómputo registrados",data.registered_devices],
+        ["Equipos con tareas aceptadas · 5 min",data.public_contributing_devices],
+        ["Tareas públicas aceptadas · 5 min",t.tasks],
+        ["Tareas por minuto",data.tasks_per_min],
+        ["Variaciones de precio por minuto",data.returns_per_min],
+        ["Tareas reservadas y vigentes",data.active_tasks],
+        ["Tareas públicas · 24 h",h.tasks],
+        ["Tiempo medido de revisión IA · 5 min (s)",data.measured_review_s]
+      ]) {
+        const cell=node("div");cell.append(node("dt",label),node("dd",n(value)));metrics.append(cell);
+      }
+      const kinds=k=>[["histories","históricos"],["risk","análisis de riesgo"],["summaries","resúmenes"],
+        ["news","noticias"],["grid","simulaciones de estrategias"],["forecasts","pronósticos"]]
+        .filter(([key])=>k?.[key]>0).map(([key,name])=>name+" "+n(k[key])).join(" · ");
+      breakdown.replaceChildren();
+      const active=data.devices.filter(d=>d.recent_contact).map(d=>d.family==="hp"?"ZBook":d.name);
+      if(active.length)breakdown.append(node("small","Contacto reciente · "+active.join(" · ")));
+      if(t.tasks>0)breakdown.append(node("small","Tareas por tipo · "+kinds(data.kinds_5m)));
+      breakdown.append(node("small","Por minuto · "+n(data.numerical_per_min)+" cálculos numéricos y "+
+        n(data.forecasts_per_min)+" pronósticos. Las reservas indican el trabajo en curso en el momento de la lectura."));
+      if(data.unattributed_5m?.tasks)breakdown.append(node("small",n(data.unattributed_5m.tasks)+" tareas sin equipo identificado en esta ventana."));
+      if(data.sources?.specialists===false)breakdown.append(node("small","Medición de especialistas no disponible."));
+      for(const s of data.specialists_5m||[]) breakdown.append(node("small",
+        s.executor+" · Lotes privados de especialistas verificados "+n(s.batches)+
+        " · Consultados en el registro "+n(s.viewed)+" · Enviados a revisión IA "+n(s.advisory)));
+      for(const d of data.devices) {
+        const item=node("article",null,"team-device-row"),heading=node("div");
+        heading.append(node("strong",d.family==="hp"?"ZBook · servidor":d.name),node("small",d.paused?"Pausado":d.recent_contact?"Contacto reciente":"Sin contacto reciente","team-presence"));
+        const w=d.window_5m||{},day=d.window_24h||{};
+        const value=node("p",n(w.tasks)+" tareas en 5 min · "+n(w.tasks/5)+" por minuto");
+        const detail=node("small",n(day.tasks)+" tareas en 24 h · "+n(d.active_tasks)+" reservas vigentes");
+        item.append(heading,value);
+        if(w.tasks>0)item.append(node("small",kinds(d.kinds_5m)));
+        if(Number.isFinite(d.verified_5m))item.append(node("small",n(d.verified_5m)+" recibos del nodo verificados · "+
+          n(d.consumed_5m-d.clock_anomalies_5m)+" usados por Qunbit con fecha válida · "+n(d.slots)+" hilos asignados"));
+        if(d.clock_anomalies_5m)item.append(node("small",n(d.clock_anomalies_5m)+" recibos con desfase temporal en el consumo."));
+        if(w.returns>0)item.append(node("small",n(w.returns)+" variaciones de precio resumidas"));
+        item.append(detail);
+        if(Number.isFinite(d.share_pct)) {
+          const bar=node("progress");bar.max=100;bar.value=d.share_pct;
+          item.append(node("small",n(d.share_pct)+" % de las tareas públicas de la red (5 min)"),bar);
+        }
+        const spec=[];
+        if(d.cores!=null)spec.push("Núcleos lógicos declarados: "+String(d.cores));
+        if(d.model_available)spec.push("Contexto local: "+n(d.model_context)+" tokens");
+        if(Number.isFinite(d.reported_tokens_per_s))spec.push("Muestra declarada: "+n(d.reported_tokens_per_s)+" tokens/s");
+        if(d.review_ms>0)spec.push("Revisión IA medida: "+n(d.review_ms/1000)+" s");
+        if(spec.length)item.append(node("small",spec.join(" · ")));
+        list.append(item);
+      }
+      if(data.unattributed_24h?.tasks)list.append(node("small",
+        "Recibos históricos sin dispositivo atribuible: "+n(data.unattributed_24h.tasks)+" en 24 h. Incluidos en el total, no en el número de dispositivos."));
+      if(data.omitted_devices)list.append(node("small",n(data.omitted_devices)+" dispositivos adicionales incluidos en los totales."));
+    }
+    return {section:box,draw};
+  }
   function computeShareWidget() {
     const card = node("section", null, "compute-share");
     const header = node("header"), updated = node("small", "Consultando al HP…");
     header.append(node("h2", "Cómputo del equipo"), updated);
-    const description = node("p", "Trabajos terminados en los últimos cinco minutos. El porcentaje corresponde al tiempo medido en revisiones paper.");
+    const description = node("p", "El HP decide las compras y ventas con sus controles de riesgo. Cada equipo toma de la cola común estadísticas y comparaciones de mercado según su capacidad. La actividad cubre los últimos cinco minutos.");
     const rows = node("ul"), note = node("p", "", "compute-note");
     const general = node("section");
     const generalText = node("p", "", "compute-note");
     general.append(node("h3", "Último cálculo general"), generalText);
     general.hidden = true;
-    const market = marketComputeSection();
-    card.append(header, node("h3", "Actividad por dispositivo"), description, rows, note, general, market.section);
+    const market = marketComputeSection(), team = teamCapacitySection();
+    card.append(header,team.section,node("h3", "Revisiones y actividad del equipo propietario"), description, rows, note, general, market.section);
     const toggle = node("button");
     const feedback = node("small");
     toggle.hidden = true;
     const shareChoice=node("label"), shareInput=node("input");
     shareInput.type="checkbox";
     shareChoice.hidden=true;
-    shareChoice.append(shareInput,document.createTextNode(" Aportar a los cálculos mientras Qunbit está abierto"));
+    shareChoice.append(shareInput,document.createTextNode(" Compartir capacidad para estadísticas y comparaciones"));
     shareInput.onchange=()=>{
       const bridge=window.QunbitLocalQwen;
       if(bridge?.general)shareInput.checked=bridge.general(shareInput.checked?"start":"stop")==="on";
+      backgroundStatus();
     };
     card.append(shareChoice,toggle,feedback);
     function backgroundStatus() {
@@ -178,6 +260,7 @@
       toggle.hidden = false;
       const active = bridge.background("status") === "on";
       toggle.textContent = active ? "Detener cómputo en segundo plano" : "Aportar en segundo plano";
+      toggle.disabled = !active && !!bridge.general && !shareInput.checked;
       toggle.onclick = () => {
         const response = bridge.background(active ? "stop" : "start");
         feedback.textContent = ["on","off"].includes(response) ? "" : response;
@@ -227,10 +310,33 @@
       const reviewContext = [Number.isInteger(round) ? "Ronda " + round : "Última revisión"];
       if (Number.isFinite(duration)) reviewContext.push(seconds.format(duration / 1000) + " s");
       metric("Revisiones paper", paper, stamp, reviewContext.join(" · "));
+      if (device.controls) {
+        const check = device.controls.last;
+        const detail = check ? ["Ronda " + check.seq, check.opinion] : [];
+        if (check?.native_only) detail.push("control nativo");
+        else if (Number.isInteger(check?.observed) && check.observed > 0) detail.push("con especialistas");
+        if (Number.isFinite(check?.duration_ms)) detail.push(check.duration_ms + " ms");
+        metric("Controles de propuestas del HP", device.controls, check?.finished, detail.join(" · "));
+      }
       const generalJob = device.general?.last;
       const generalContext = ["Último cálculo", generalJob?.instrument, generalJob?.source].filter(Boolean).join(" · ");
       metric("Cálculos generales", device.general, generalJob?.finished, generalContext);
       row.append(heading,metrics);
+      if (device.capacity) {
+        const c = device.capacity;
+        const caption = c.fresh && c.input_token_budget > 0
+          ? "Modelo local · contexto " + c.context_tokens + " tokens · entrada hasta " +
+            c.input_token_budget + " · salida reservada " + c.max_output_tokens + " · margen " + c.safety_tokens
+          : (c.fresh ? "Disponible para cálculo numérico. Modelo pendiente de confirmación."
+                     : "Perfil de inferencia pendiente de actualización.");
+        row.append(node("small", caption));
+      }
+      const generalCounts = result.devices.map(d => d.general?.window_count);
+      if (generalCounts.every(n => Number.isSafeInteger(n) && n >= 0)) {
+        const total = generalCounts.reduce((sum, count) => sum + count, 0);
+        if (total > 0) row.append(node("small", percent.format(device.general.window_count / total) +
+          " de " + total + " cálculos generales del equipo en " + windowMinutes + " min"));
+      }
       const offer = paper?.last_offer;
       const offerEvents = {open:"ofrecida", expired_without_result:"vencida sin resultado recibido",
         abstained:"con abstención comunicada", late:"con respuesta fuera de plazo", error:"con respuesta inválida o error local"};
@@ -240,6 +346,11 @@
           offer.state === "expired_without_result" ? offer.expires : null);
         const at = cached && Number.isFinite(when) ? new Date(when*1000).toLocaleString("es-ES") : relative(when);
         const parts = ["Revisión " + offer.seq + " " + offerEvents[offer.state],at];
+        const causes = {context_limit:"la entrada superó el contexto del modelo", input_limit:"entrada demasiado larga",
+          runner_timeout:"inferencia fuera de plazo", runner_failure:"falló el ejecutable del modelo",
+          invalid_output:"respuesta sin dictamen válido", device_busy:"dispositivo ocupado", model_missing:"modelo ausente",
+          unsupported:"entorno incompatible", local_io:"error de lectura o escritura local"};
+        if (offer.state === "error" && Object.hasOwn(causes, observation?.error_code)) parts[0] = "Revisión " + offer.seq + " · " + causes[observation.error_code];
         if (Number.isFinite(observation?.duration_ms)) parts.push(seconds.format(observation.duration_ms/1000) + " s de inferencia");
         row.append(node("small",parts.filter(Boolean).join(" · ")));
       }
@@ -251,8 +362,11 @@
         track.setAttribute("aria-hidden","true");
         row.append(node("small",percent.format(device.pct / 100) + " del tiempo de revisión · " +
                         seconds.format(device.ms / 1000) + " s"),track);
-      } else if (Number.isFinite(device.last_pct) && Number.isInteger(device.last_seq)) {
-        row.append(node("small",percent.format(device.last_pct / 100) + " del tiempo de la ronda " + device.last_seq));
+      } else if (Number.isFinite(device.last_pct) && Number.isInteger(device.last_seq) && Number.isFinite(device.last_at)) {
+        const history = node("details");
+        history.append(node("summary","Último reparto histórico"), node("small", percent.format(device.last_pct / 100) +
+          " del tiempo de la ronda " + device.last_seq + " · " + new Date(device.last_at * 1000).toLocaleString("es-ES")));
+        row.append(history);
       }
       if (device.unmeasured > 0) row.append(node("small",device.unmeasured + " revisiones sin duración registrada"));
       return row;
@@ -272,6 +386,7 @@
           rows.replaceChildren(list);
           lastSnapshot = {devices:result.devices, as_of:result.as_of, window_s:result.window_s};
           market.draw(result.market_comparisons, result.as_of);
+          team.draw(result.team_capacity);
           const batch = result.general;
           general.hidden = !batch;
           if (batch) {
@@ -282,12 +397,13 @@
               (Number.isFinite(batch.finished) ? " Trabajo terminado el "+new Date(batch.finished*1000).toLocaleString("es-ES")+"." : "");
           }
           note.textContent = result.devices.some(d => Number.isFinite(d.pct))
-            ? "" : "Sin revisiones paper con duración medida en esta ventana.";
+            ? "" : "El HP puede operar aunque todos los móviles se desconecten.";
           lastRead = new Date().toLocaleTimeString("es-ES");
           updated.textContent = "Actualizado a las " + lastRead;
         } catch {
           if (!card.isConnected || epoch !== requestEpoch) return;
           market.draw(null, null, true);
+          team.draw(null,true);
           if (lastSnapshot) {
             rows.replaceChildren(...lastSnapshot.devices.map(d => deviceRow(d,lastSnapshot,true)));
           } else {
@@ -322,8 +438,10 @@
         const states={watching:"Siguiendo las operaciones",analyzing:"Analizando datos nuevos",starting:"Iniciando",retrying:"Reintentando el análisis",stopped:"Aprendizaje detenido"};
         const when=value=>Number.isFinite(value)?new Date(value*1000).toLocaleString("es-ES"):"pendiente";
         status.textContent=(states[o.worker?.state]||"Estado sin confirmar")+" · Última comprobación del motor: "+when(o.worker?.checked)+". Último análisis terminado: "+when(o.last_cycle)+".";
-        const money=v=>Number.isFinite(v)?v.toLocaleString("es-ES",{minimumFractionDigits:2,maximumFractionDigits:2})+" CHF":"pendiente";
-        figures.textContent=f?"Resultado al cierre de ese análisis: "+money(f.net_pnl_chf)+". Comisiones acumuladas: "+money(f.fees_chf)+".":"Esperando una valoración de la cartera.";
+        const money=v=>UI.equivalent(v);
+        const native=state?.native_portfolio;
+        if(native?.kind==="native_portfolio_v1") figures.textContent="Comisiones de la campaña actual: "+UI.nativeFees(native)+".";
+        else figures.textContent=f?"Resultado al cierre de ese análisis: "+money(f.net_pnl_chf)+". Comisiones acumuladas: "+money(f.fees_chf)+".":"Esperando una valoración de la cartera.";
         analysis.textContent=h?("Muestras cuánticas estudiadas: "+(h.trained_samples??0)+". "+(h.promoted?"Modelo híbrido validado.":"El modelo híbrido sigue a prueba.")):"Pendiente de resultados cuánticos.";
       }catch(e){status.textContent=err(e);figures.textContent="";analysis.textContent="";}
       if(card.isConnected)setTimeout(checkAnalysis,15000);
@@ -379,6 +497,9 @@
     const form=panel.querySelector("form"), input=form.querySelector("input"), button=form.querySelector("button");
     const note=panel.querySelector(".qwen-audit"), chat=panel.querySelector("[role=log]"),
       feedback=panel.querySelector(".qwen-status"), install=panel.querySelector(".qwen-install");
+    const historyWarning=node("p");
+    historyWarning.hidden=true;
+    chat.before(historyWarning);
     if(deviceTurn && deviceTurn.epoch!==requestEpoch)deviceTurn=null;
     const deviceChoice=form.querySelector(".qwen-device-choice");
     let local=window.QunbitLocalQwen;
@@ -658,8 +779,11 @@
       clearTimeout(timer);
       try {
         const d=await api("qwen");
-        note.textContent=(d.last ? "Última auditoría del HP "+new Date(d.last*1000).toLocaleString()+" · " : "")+
-          (d.audit.incidents_reviewed||0)+" incidencias revisadas · "+d.rules.filter(r=>r.status==="active").length+" reglas activas";
+        note.textContent=d.native
+          ? "Campaña paper USD/USDT actual · "+(d.last?new Date(d.last*1000).toLocaleString():"sin lectura terminada")+
+            " · "+(d.native.counts.buy||0)+" compras · "+(d.native.counts.sell||0)+" ventas"
+          : (d.last ? "Última auditoría del HP "+new Date(d.last*1000).toLocaleString()+" · " : "")+
+            (d.audit.incidents_reviewed||0)+" incidencias revisadas · "+d.rules.filter(r=>r.status==="active").length+" reglas activas";
         panel.querySelector(".qwen-decisions").replaceChildren(...d.decisions.map(item=>{
           const card=node("article",null,"qwen-decision");
           card.append(node("strong",item.action),node("p",item.basis),node("p",item.impact));
@@ -704,8 +828,14 @@
           "Últimas propuestas",...d.proposals.map(p=>new Date(p.created*1000).toLocaleString()+" · "+p.provider+" · "+p.choice),
           "Comparaciones prospectivas",...(d.audit.prospective?.length?d.audit.prospective.map(r=>r.join(" · ")):["Pendientes de resultados"]),
           ...(d.audit.coverage_gaps||[]).map(r=>"Fuente pendiente · "+r[0])].join("\n");
+        historyWarning.hidden=!(d.unavailable_turns>0);
+        if(!historyWarning.hidden) historyWarning.textContent="Este equipo no ha podido leer parte del historial cifrado ("+
+          d.unavailable_turns+"). Los mensajes originales se conservan. Puedes seguir escribiendo.";
         turns=d.chat;
-        decisionContext=(d.recent||[]).slice(0,3).map(r=>[r.market,r.side,r.action,new Date(r.at*1000).toISOString()].join(" ")).join("\n");
+        decisionContext=d.native
+          ? JSON.stringify({scope:"campaña paper USD/USDT actual",counts:d.native.counts,
+                latest_trade:d.native.latest_trade,latest:d.native.latest,positions:d.native.positions})
+          : (d.recent||[]).slice(0,3).map(r=>[r.market,r.side,r.action,new Date(r.at*1000).toISOString()].join(" ")).join("\n");
         serverBusy=d.busy;
         drawChat();
         if(!deviceTurn && (!local || d.busy))feedback.textContent=d.busy?"El equipo del HP está preparando tu respuesta.":"";
@@ -729,7 +859,9 @@
       const question=input.value.trim();
       button.disabled=true;
       try {
-        if(local && deviceState==="ready" && deviceChoice.querySelector("input").checked){
+        const portfolioQuestion=Boolean(state?.native_portfolio) &&
+          /operaci|compr|vend|venta|cartera|saldo|patrimonio|posici|trading|motor|hora|cu.nt|ltim/i.test(question);
+        if(local && deviceState==="ready" && deviceChoice.querySelector("input").checked && !portfolioQuestion){
           deviceTurn={id,question,epoch:requestEpoch};
           local.ask(JSON.stringify({id,question,context:decisionContext}));
           feedback.textContent="Qwen está preparando tu respuesta en la tablet.";
@@ -917,22 +1049,39 @@
     };
     return box;
   }
+  // The role is decided by the server, not by the selected screen.
+  // Never send ordinary registration to the owner's single-account API.
+  function memberDestination(current, page, sessionRejected = false) {
+    if (current.owner_exists !== true || current.service_pending || current.engine_connected === false) return null;
+    if (page.hash === "#alta-correo") return "/mi-cuenta.html#crear-cuenta";
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(page.hostname);
+    if (sessionRejected && !local && !page.hash && !page.search) return "/mi-cuenta.html";
+    return null;
+  }
+  function ownerBootstrap(current) {
+    return current.owner_exists !== true && current.registration_available === true;
+  }
   function authMode() {
+    const memberPage = memberDestination(config, location);
+    if (memberPage) { location.replace(memberPage); return; }
     const googleGrant = location.hash === "#registro";
     const confirmedMail =
       location.hash === "#confirmar-correo" && Boolean(verificationToken);
     const identityReady = googleGrant || confirmedMail;
-    const register = identityReady || location.hash === "#alta-correo";
+    const register = identityReady || (location.hash === "#alta-correo" && ownerBootstrap(config));
     $("#auth-title").textContent = register
-      ? "Crear tu cuenta"
-      : "Iniciar sesión";
+      ? "Crear cuenta de propietario"
+      : "Acceso del administrador";
     $("#auth-desc").textContent = googleGrant
       ? "Configura una contraseña de Qunbit para el correo verificado por Google."
       : confirmedMail
         ? "Elige la contraseña con la que accederás a Qunbit."
         : register
           ? "Crea tu cuenta con el correo del propietario y una contraseña de Qunbit."
-          : "Consulta tus cuentas, tu cartera paper y las respuestas del equipo IA.";
+          : "Acceso reservado al propietario. Para registrarte como usuario normal, entra en Mi cuenta.";
+    $("#member-entry").hidden = identityReady;
+    $("#create-account").href = ownerBootstrap(config) ? "#alta-correo" : "/mi-cuenta.html#crear-cuenta";
+    $("#create-account").textContent = ownerBootstrap(config) ? "Crear propietario" : "Crear cuenta individual";
     $("#email-field").hidden = identityReady;
     $("#email").required = !identityReady;
     $("#email").disabled = identityReady;
@@ -954,7 +1103,7 @@
       ? "Crear cuenta"
       : "Entrar en Qunbit";
     $("#auth-submit").disabled = Boolean(
-      config.service_pending || connectionIssue || accountBusy ||
+      !configLoaded || config.service_pending || connectionIssue || accountBusy ||
         (googleGrant && !config.google_available) ||
         (register && !identityReady && !config.registration_available),
     );
@@ -972,7 +1121,7 @@
       !config.registration_available
     ) {
       $("#access-msg").textContent = config.owner_exists
-        ? "Ya hay una cuenta en esta instalación. Vuelve al inicio de sesión para acceder."
+        ? "El propietario ya existe. Crea tu cuenta individual mediante el acceso de usuarios."
         : "El alta por correo estará disponible cuando se configure el servicio de registro.";
     }
   }
@@ -992,6 +1141,7 @@
   function clearScreen() {
     androidPeer?.reset();
     PersonalFinance.clear();
+    UI.setDisplayReference(null);
     requestEpoch++;
     learningData = null; learningAt = 0; learningBusy = false;
     who = null;
@@ -999,6 +1149,8 @@
     stats = null;
     agents = [];
     watch = [];
+    auxiliarySync = [];
+    lastOk = null;
     latestNews = null;
     newsChecked = 0;
     newsEpoch = -1;
@@ -1020,19 +1172,77 @@
     checkBiometrics();
     start(false);
   }
+  const privateAndroid = location.protocol === "https:" && !location.port &&
+    location.hostname.endsWith(".ts.net") && /Android|QunbitUpdates\/1/i.test(navigator.userAgent);
+  let loadedEngine = null;
+  function editingPanel() {
+    if (pending || accountBusy || fundIntent || exportsInProgress.size ||
+        document.readyState !== "complete" || document.querySelector("dialog[open]")) return true;
+    return [...document.querySelectorAll("#terminal input,#terminal textarea,#terminal select,#terminal [contenteditable=true]")]
+      .some(field => {
+        if (field.disabled || field.type === "hidden") return false;
+        if (field.isContentEditable || field.matches(":focus")) return true;
+        if (field.matches("select")) {
+          const selected = [...field.options].findIndex(option => option.defaultSelected);
+          return field.selectedIndex !== Math.max(selected, 0);
+        }
+        if (field.matches("[type=checkbox],[type=radio]")) return field.checked !== field.defaultChecked;
+        return field.value !== field.defaultValue;
+      });
+  }
   function showHpRelease(current) {
     const notice=document.getElementById("hp-release-notice");
-    if (!notice || location.hostname!=="127.0.0.1" || !current.ai_engine_version) return;
+    if (!notice) return;
+    if (privateAndroid) {
+      const version = current.ai_engine_version;
+      if (current.origin !== location.origin || current.mode !== "paper" || current.engine_connected !== true ||
+          typeof version !== "string" || !/^\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,5}$/.test(version)) {
+        notice.hidden = true;
+        return;
+      }
+      if (loadedEngine === null) loadedEngine = version;
+      notice.hidden = false;
+      if (notice.dataset.engine === version) return;
+      notice.dataset.engine = version;
+      // The signed APK has its own update channel and separate installation receipts.
+      notice.textContent = "Servidor paper del ZBook · " + version;
+      if (loadedEngine !== version) {
+        notice.textContent += " · Servidor actualizado. ";
+        const refresh = document.createElement("button");
+        refresh.type = "button";
+        refresh.className = "text-btn";
+        refresh.textContent = "Actualizar panel";
+        const status = document.createElement("span");
+        refresh.onclick = () => {
+          if (!who || document.hidden || notice.hidden) return;
+          if (editingPanel()) {
+            status.textContent = " Termina la tarea o guarda los cambios antes de actualizar.";
+            return;
+          }
+          location.reload();
+        };
+        notice.append(refresh, status);
+      }
+      return;
+    }
+    if (location.hostname!=="127.0.0.1" || !current.ai_engine_version) return;
     const release=current.verified_android_release;
     const message="Motor IA del HP · "+current.ai_engine_version+
-      (release ? " · Actualización Android disponible: "+release.versionName : "");
+      (release ? " · APK publicada · "+release.versionName : "");
     if(notice.textContent!==message)notice.textContent=message;
     notice.hidden=false;
   }
-  if(location.hostname==="127.0.0.1"){
+  if(location.hostname==="127.0.0.1" || privateAndroid){
+    let checkingRelease=false;
     const updateRelease=async()=>{
-      if(document.hidden || !who)return;
-      try{showHpRelease(await api("config"));}catch{/* The next visible check retries. */}
+      if(document.hidden || !who || checkingRelease)return;
+      const epoch=requestEpoch;
+      checkingRelease=true;
+      try{
+        const latest=await api("config");
+        if(who && epoch===requestEpoch)showHpRelease(latest);
+      }catch{/* The next visible check retries. */}
+      finally{checkingRelease=false;}
     };
     setInterval(updateRelease,60000);
     document.addEventListener("visibilitychange",updateRelease);
@@ -1046,6 +1256,9 @@
       const current = await api("config");
       if (epoch !== requestEpoch || who || accountBusy) return;
       config = current;
+      configLoaded = true;
+      const memberPage = memberDestination(config, location);
+      if (memberPage) { location.replace(memberPage); return; }
       showHpRelease(current);
       connectionStatus(config.engine_connected === false && !config.service_pending ? engineUnavailable : "");
       if (connectionIssue || config.service_pending || !checkSession) return;
@@ -1053,8 +1266,13 @@
         const user = await api("me");
         if (epoch === requestEpoch && !who && !accountBusy) await enter(user);
       } catch (e) {
-        if (epoch === requestEpoch && e.status !== 401 && e.status !== 403) {
-          connectionStatus("El portal responde, pero la sesión aún no se ha podido comprobar. Se volverá a intentar.");
+        if (epoch === requestEpoch && !who && !accountBusy) {
+          if (e.status === 401 || e.status === 403) {
+            const memberPage = memberDestination(config, location, true);
+            if (memberPage) location.replace(memberPage);
+          } else {
+            connectionStatus("El portal responde, pero la sesión aún no se ha podido comprobar. Se volverá a intentar.");
+          }
         }
       }
     } catch {
@@ -1128,7 +1346,11 @@
   }
   $("#account-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (accountBusy || config.service_pending || connectionIssue) return;
+    if (accountBusy || !configLoaded || config.service_pending || connectionIssue) return;
+    if (location.hash === "#alta-correo" && !ownerBootstrap(config)) {
+      location.replace("/mi-cuenta.html#crear-cuenta");
+      return;
+    }
     accountBusy = true;
     $("#auth-submit").disabled = true;
     const googleGrant = location.hash === "#registro";
@@ -1219,7 +1441,7 @@
     const form = node("form");
     form.id = "fund-form";
     const a = assetSelect(
-      ["CHF", "EUR", "USD", "BTC", "ETH"],
+      ["USD", "EUR", "BTC", "ETH"],
       "fund-asset",
       form,
     );
@@ -1416,9 +1638,7 @@
     const study = e.specialist_trial;
     const studyTitle = "Aportación económica de los especialistas";
     if (study?.protocol === "specialist-postseal-book-v1") {
-      const chf = value => Number.isFinite(value)
-        ? value.toLocaleString("es-ES", {minimumFractionDigits: 2, maximumFractionDigits: 2}) + " CHF"
-        : "Pendiente de medición";
+      const chf = value => UI.equivalent(value);
       const lines = [
         "Compras simuladas evaluadas a 15 minutos con un libro posterior al voto.",
         "Oportunidades registradas · " + study.opportunities + " · con especialista · " + study.specialist +
@@ -1438,7 +1658,54 @@
     } else {
       group(studyTitle, ["La medición de compras con precios posteriores al voto está pendiente de lectura."]);
     }
-    out.append(UI.optimizerPanel(e.optimizer, q));
+    out.append(UI.optimizerPanel(e.optimizer, q, state.native_portfolio));
+    if (q?.federation) {
+      const fed=q.federation, card=section("Destinos de cómputo cuántico");
+      const economy=fed.stats?.economic, host=fed.stats?.host;
+      const archived=Object.entries(fed.archived||{}).map(([k,n])=>k+" "+n).join(" · ");
+      card.append(node("p",fed.routes.length+" rutas · "+(fed.market_questions||0)+" circuitos de mercado registrados · "+
+        (fed.priced_research_inputs||0)+" observaciones físicas independientes de mercado."));
+      if (archived) card.append(node("p","Estados históricos de propuestas conservados · "+archived));
+      if (host) card.append(node("p","HP · "+(host.free_ram_mib??"sin lectura")+" MiB libres · "+
+        host.max_research_workers+" trabajador de ampliación · "+host.loaded_models.length+" modelos residentes."));
+      for (const [key,label] of [["study_health","Aprendizaje físico"],["ibm_cycle_health","Observador IBM"],["dispatch_health","Planificador QPU"]]) {
+        const h=fed.stats?.[key];
+        if (!h || !Number.isFinite(h.at)) {
+          card.append(node("p",label+" · sin lectura verificable"));
+          continue;
+        }
+        const age=Math.max(0,Math.round(Date.now()/1000-h.at));
+        card.append(node("p",label+" · "+(h.state==="ok"?(age>240?"última lectura antigua":"ciclo operativo"):"error: "+(h.error||"no identificado"))+" · "+age+" s"+(h.outcome?" · "+h.outcome:"")));
+      }
+      if (economy) card.append(node("p","Comparación prospectiva · "+economy.plans+" decisiones selladas · "+
+        economy.covered+" con medición reciente · "+economy.priced+" pares con precios válidos · diferencia "+
+        (economy.matched_incremental_chf==null?"pendiente":UI.equivalent(economy.matched_incremental_chf))));
+      for(const late of fed.late||[])card.append(node("p","Recibo tardío de "+late.physical+" · "+late.market+
+        " · "+Math.round(late.received-late.expires)+" s después del plazo · incorporado al historial."));
+      for (const r of fed.routes) {
+        const detail=node("details"), label=node("summary",r.name+" · "+
+          (r.latest?.state==="completed"||r.latest?.state==="late"?"recibo disponible":r.local?.ok?"preparación comprobada":"pendiente"));
+        detail.append(label,node("p",[r.provider,r.gateway,r.machine].filter(Boolean).join(" · ")),
+          node("p","Cuota · "+r.pool+" ("+r.unit+"). Derechos de uso · "+r.rights),
+          node("p","Acceso · "+r.access+". Activación · "+r.activation));
+        if(r.local)detail.append(node("p","Prueba local · "+(r.local.ok?r.local.format:r.local.reason)));
+        if(r.latest)detail.append(node("p","Trabajo · "+(r.latest.remote_id||"pendiente de conciliación")+
+          " · "+r.latest.state+" · "+r.latest.physical_id+" · "+(r.latest.shots??"sin dato")+" disparos válidos"+
+          (r.latest.cost_chf==null?"":" · "+UI.equivalent(r.latest.cost_chf))));
+        if(r.established)detail.append(node("p","Trabajador instalado · "+r.established.physical_id+" · "+
+          r.established.remote_id+" · "+r.established.state+" · "+(r.established.shots??"sin dato")+" disparos."));
+        if(r.blocker && !r.latest)detail.append(node("p",r.blocker));
+        const button=node("button",r.enabled?"Pausar nuevos envíos":"Permitir envíos en sombra");button.type="button";
+        button.onclick=async()=>{button.disabled=true;try{await api("qwen",{action:"research_route",route:r.slug,enabled:!r.enabled});
+          r.enabled=!r.enabled;button.textContent=r.enabled?"Pausar nuevos envíos":"Permitir envíos en sombra";}
+          catch(error){detail.append(node("p",err(error)));}finally{button.disabled=false;}};
+        if(!r.existing)detail.append(button);
+        else detail.append(node("p","Esta vía conserva los controles del trabajador instalado."));
+        card.append(detail);
+      }
+      out.append(card);
+    }
+
     const when = n => new Date(n*1000).toLocaleString("es-ES");
     const pct = n => Number.isFinite(n) ? (100*n).toLocaleString("es-ES",{maximumFractionDigits:3})+" %" : "pendiente";
     const count = v => v == null ? "Sin datos" : v;
@@ -1483,11 +1750,19 @@
         Object.entries(peers).map(([peer,p])=>model+" frente a "+peer+" · p="+Number(p).toLocaleString("es-ES",{maximumSignificantDigits:3})));
       return [r.symbol,when(r.evaluated),count(r.measures?.windows)+" ventanas",...arms,...tests].join(" · ");
     }));
-    group("Cartera paper",["Resultado neto "+format(stats.pnl_chf,francs)+" · comisiones "+format(stats.fees_chf,francs)]);
+    const native=state.native_portfolio;
+    if(native?.kind==="native_portfolio_v1"){
+      group("Cartera paper de referencia",["Variación al bid desde la apertura "+format(native.pnl_since_cutover_usd,UI.dollars),
+        "Resultado neto en efectivo USD "+(native.campaign?.settled_pnl_usd!=null?format(native.campaign.settled_pnl_usd,UI.dollars):"pendiente de liquidación"),
+        "Comisiones por divisa "+UI.nativeFees(native)]);
+    }else{
+      group("Cartera paper",["Resultado neto "+format(stats.pnl_chf,francs)+" · comisiones "+format(stats.fees_chf,francs)]);
+    }
     out.append(UI.quantumEvidencePanel(q));
     const storage = {readable:"lectura confirmada",unavailable:"no disponible",missing:"pendiente de creación"};
     group("Persistencia",["Diario de modelos · "+storage[e.ledger_status],"Diario de fuentes públicas · "+storage[e.discovery_status],
-      e.recovery ? "Restauraci\u00f3n comprobada de ambas bases de aprendizaje " + when(e.recovery.verified) : "Restauraci\u00f3n de este servidor pendiente de verificaci\u00f3n."]);
+      e.recovery ? "Restauración comprobada de "+count(e.recovery.database_count)+" bases · "+when(e.recovery.verified)+
+        " · SHA-256 "+e.recovery.archive_sha256 : "Restauración de este servidor pendiente de verificación."]);
     return out;
   }
 
@@ -1579,7 +1854,7 @@
     $("#sync").dataset.online = String(online && Boolean(lastOk));
     $("#sync").textContent = lastOk
       ? (online ? "Sincronizado · " : "Sin conexión · última lectura ") +
-        timestamp(lastOk)
+        timestamp(lastOk) + (online && auxiliarySync.length ? " · Pendiente: " + auxiliarySync.join(", ") : "")
       : "Conectando…";
     const personal = Object.hasOwn(PersonalFinance.titles, route);
     $(".fi-investment").hidden = personal;
@@ -1739,26 +2014,34 @@
     const epoch = requestEpoch;
     loading = (async () => {
       try {
-        const [s, t, a, w] = await Promise.all([
+        const readings = await Promise.allSettled([
           api("state"),
           api("stats"),
           api("agents"),
           api("watch"),
         ]);
         if (epoch !== requestEpoch) return;
+        // An authorization failure from any endpoint is never hidden as a
+        // partial synchronization, even when the owner state was received.
+        const denied = readings.find(r => r.status === "rejected" && [401,403].includes(r.reason?.status));
+        if (denied) throw denied.reason;
+        for (const r of readings.slice(0,2)) if(r.status !== "fulfilled") throw r.reason;
+        const [s,t] = readings.slice(0,2).map(r=>r.value);
+        const a = readings[2].status === "fulfilled" && Array.isArray(readings[2].value) ? readings[2].value : null;
+        const w = readings[3].status === "fulfilled" && Array.isArray(readings[3].value) ? readings[3].value : null;
         if (
           !Array.isArray(s.balances) ||
           !Array.isArray(s.orders) ||
-          !Array.isArray(t.equity) ||
-          !Array.isArray(a) ||
-          !Array.isArray(w)
+          !Array.isArray(t.equity)
         )
           throw new Error("Formato de datos incompatible.");
         const wasOffline = !online;
         state = s;
+        UI.setDisplayReference(s);
         stats = t;
-        agents = a;
-        watch = w;
+        auxiliarySync = [];
+        if (a !== null) agents = a; else auxiliarySync.push("agentes");
+        if (w !== null) watch = w; else auxiliarySync.push("mercados");
         online = true;
         lastOk = new Date().toISOString();
         if (wasOffline) $("#message").textContent = "";

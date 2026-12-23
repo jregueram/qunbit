@@ -38,7 +38,7 @@ public final class UpdateJob extends JobService {
         }
     }
 
-    static void notifyRelease(Context context, UpdateRelease release) {
+    static synchronized void notifyRelease(Context context, UpdateRelease release) {
         NotificationManager notices = context.getSystemService(NotificationManager.class);
         if (!notices.areNotificationsEnabled() || notices.getNotificationChannel(CHANNEL).getImportance() ==
                 NotificationManager.IMPORTANCE_NONE || context.getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -49,7 +49,7 @@ public final class UpdateJob extends JobService {
         notices.notify(ID, new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true)
                 .setContentTitle("Actualización de Qunbit")
-                .setContentText("La versión " + release.name + " está lista para descargar.")
+                .setContentText("La versión " + release.name + " está disponible en Más.")
                 .setContentIntent(tap).build());
         context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("notified", release.code).apply();
     }
@@ -58,14 +58,15 @@ public final class UpdateJob extends JobService {
         worker = new Thread(() -> {
             UpdateRelease received = null;
             try {
-                Network network = Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null;
+                // Private HTTPS must follow the app's normal VPN route.
                 AndroidReceipt.kick(this);
-                received = UpdateRelease.latest(this, network);
+                received = UpdateRelease.latest(this, null);
                 if (received != null) {
-                    notifyRelease(this, received);
-                    SelfUpdate.prepare(this, received);
+                    if (!SelfUpdate.prepare(this, received)) notifyRelease(this, received);
                 }
-            } catch (Exception ignored) { /* Retry on the next scheduled check. */ }
+            } catch (Exception error) {
+                android.util.Log.i("QunbitUpdate", "Scheduled check deferred: " + error.getClass().getSimpleName());
+            }
 
             final Thread finished = Thread.currentThread();
             new Handler(Looper.getMainLooper()).post(() -> {

@@ -61,6 +61,16 @@ class OpportunityRouting(unittest.TestCase):
         self.decision["evidence"]["source_roles"]=[13]
         r=self.run_review()
         self.assertEqual((r["opinion"],r["impact"]),("PASS","context"))
+    def test_experimental_comparison_has_no_order_authority(self):
+        from agents.role_advisory import context
+        self.seed(True)
+        with closing(connect(self.root)) as db,db:
+            raw=db.execute("SELECT source_json FROM role_receipts").fetchone()[0]
+            new=json.dumps(dict(json.loads(raw),native_specialist=True,review_receipt="a"*64))
+            db.execute("UPDATE role_receipts SET source_json=?,fingerprint=?",(new,sha256(new.encode()).hexdigest()))
+        self.assertEqual(len(context(self.root,now=self.at)),1)
+        self.assertEqual(context(self.root,now=self.at,operational=True),[])
+        self.assertEqual(self.run_review()["observed"],0)
     def test_old_input_cannot_veto_current_trade(self):
         old=datetime.fromtimestamp(self.at-3600,timezone.utc).isoformat()
         self.seed(True,old)

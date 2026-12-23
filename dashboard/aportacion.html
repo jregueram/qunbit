@@ -5,18 +5,52 @@
   <title>Aportación de cómputo · Qunbit</title><link rel="icon" href="/qunbit-icon.png">
   <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/community.css"><script defer src="/aportacion.js"></script>
 </head>
-<body class="social">
+<body class="social compute-page">
 <header class="social-header"><div class="shell mast">
 <a href="/" aria-label="Terminal Qunbit"><img src="/qunbit-logo-inverse.svg" alt="Qunbit"></a>
 <a class="back-terminal" href="/mi-cuenta.html">Mi cuenta</a>
 </div></header>
 <main class="shell">
-<section id="volunteer"><h1>Aportación de cómputo</h1>
-<p>Tu dispositivo puede resumir variaciones de precio de velas públicas. El administrador verá un código aleatorio, la familia del dispositivo, una estimación de sus núcleos y el trabajo que el servidor haya verificado. El registro de aportaciones omite tu correo y tu cuenta.</p>
-<p id="conditions"></p><p id="status" role="status" aria-live="polite"></p>
-<button class="primary" type="button" id="enable" hidden>Activar en este dispositivo</button>
-<button class="quiet" type="button" id="disable" hidden>Detener y borrar mi registro</button>
+<section id="volunteer" class="compute-landing">
+  <article class="member-card compute-hero">
+    <div class="member-feature-icon" aria-hidden="true">⚡</div>
+    <span class="member-kicker">Cómputo compartido</span>
+    <h1>Aporta capacidad desde tu dispositivo</h1>
+    <p>Presta un poco de potencia libre para analizar datos públicos de mercado. Tú decides si participas.</p>
+    <p class="member-muted">Al activar, autorizas estos cálculos. El administrador verá un identificador aleatorio, la capacidad y los trabajos recibidos de este dispositivo, nunca tus datos financieros. Puedes parar cuando quieras.</p>
+    <div id="dedicated-controls" hidden>
+      <h2>Estación de cálculo</h2>
+      <p>Para el EliteBook u otro equipo conectado a la corriente. Compara históricos de cinco minutos, calcula medias y dispersión, y busca coincidencias entre titulares públicos codificados. El ZBook comprueba los resultados y conserva el control de la cartera.</p>
+      <label><input type="checkbox" id="dedicated"> Usar este navegador como estación dedicada</label>
+      <p id="rate-note" class="member-muted">La estación distribuye el cálculo entre hasta cuatro hilos y usa la RAM local según el tamaño de cada tarea. El modo dedicado permite hasta 1.200 tareas por hora. Revisa el límite antes de guardar. Cierra la página para pausar.</p>
+      <button type="button" class="quiet" id="apply-dedicated">Guardar modo de cálculo</button>
+    </div>
+    <p id="status" class="compute-state" role="status" aria-live="polite"></p>
+    <button class="primary" type="button" id="enable" hidden>Activar aportación</button>
+    <button class="quiet" type="button" id="disable" hidden>Dejar de compartir</button>
+    <p id="conditions" class="member-muted"></p>
+  </article>
+  <div class="compute-side">
+  <article id="compute-thanks" class="member-card compute-thanks">
+    <span class="member-kicker">Últimas 24 horas</span>
+    <h2>Cálculos verificados</h2>
+    <div class="compute-counter"><strong>Tu dispositivo</strong><p id="my-compute">Consultando recibos…</p></div>
+    <div class="compute-counter"><strong>Red global</strong><p id="global-compute">Consultando recibos…</p></div>
+    <p id="compute-share"></p>
+    <small>Los contadores incluyen solo las tareas que ha recibido y comprobado el servidor.</small>
+    <button class="quiet" type="button" id="refresh-compute">Actualizar contadores</button>
+  </article>
+  <details id="compute-options" class="member-card compute-advanced"><summary>Preferencias y privacidad</summary>
+    <fieldset id="limits"><legend>Límites de este dispositivo</legend>
+      <label>Máximo de tareas por hora <input id="hourly" type="number" min="0" max="60" step="1" value="4"></label>
+      <label id="model-choice"><input id="allow-model" type="checkbox" checked> Permitir el modelo local cuando esté disponible</label>
+      <button class="quiet" type="button" id="save-limits">Guardar preferencias</button>
+    </fieldset>
+    <p>El administrador solo ve un identificador de instalación aleatorio, familia, capacidad declarada y trabajos recibidos. No se comparten tus finanzas ni tu correo en las tareas.</p>
+    <p>El consentimiento es revocable. Al desactivar, se detiene el trabajo local y se solicita borrar el registro de instalación.</p>
+  </details>
+  </div>
 </section>
-<section id="panel" hidden><h1>Aportaciones de dispositivos</h1><p>Rendimientos de velas procesados en las últimas 24 horas. Los núcleos son una estimación declarada por el dispositivo.</p>
-<button class="quiet" type="button" id="refresh">Actualizar</button><p id="summary" role="status"></p><div id="rows"></div></section>
+<section id="panel" hidden><p><a class="primary" href="/compute-center.html">Centro de control de nodos Qunbit Compute</a></p><h1>Aportaciones de dispositivos</h1><p>Trabajos de las últimas 24 horas, capacidad de las instalaciones voluntarias y análisis conjuntos del HP. Los núcleos son una estimación declarada por cada dispositivo.</p>
+<button class="quiet" type="button" id="refresh">Actualizar</button><small> Se actualiza cada 30 segundos mientras el panel está visible.</small><p id="summary" role="status"></p><div id="rows"></div></section>
 </main></body></html>

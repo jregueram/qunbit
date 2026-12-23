@@ -10,27 +10,18 @@ import json
 import math
 from pathlib import Path
 from learning import production_routes, external_challenger
+from paper_trading import forward_protocol
 import statistics
 
 METHODS = {"ridge": "classical_prediction", "hybrid": "combined_return_prediction"}
 COSTS = ("commission", "spread", "slippage", "funding", "compute_cost")
 ALPHA = .05
 MIN_BLOCKS = 12
-ROOT = Path(__file__).resolve().parents[1]
-MODEL_FILES = ("paper_trading/hybrid_allocation.py", "paper_trading/model_arbiter.py",
-               "extensions/hybrid/forecast_worker.py", "extensions/hybrid/qunbit_extension/hybrid.py",
-               "extensions/hybrid/qunbit_extension/quantum.py", "extensions/hybrid/qunbit_extension/original_bridge.py",
-               "extensions/hybrid/qunbit_extension/portfolio.py", "extensions/hybrid/qunbit_extension/adaptive_control.py",
-               "extensions/hybrid/qunbit_extension/risk.py", "extensions/hybrid/requirements.lock",
-               "paper_trading/forward_capture.py", "learning/production_routes.py", "learning/external_challenger.py")
 
 
 @lru_cache(maxsize=1)
 def revision():
-    digest = hashlib.sha256()
-    for name in MODEL_FILES:
-        digest.update(name.encode() + b"\0" + (ROOT / name).read_bytes().replace(b"\r\n", b"\n") + b"\0")
-    return digest.hexdigest()
+    return forward_protocol.identity(forward_protocol.components())
 
 
 def digest(value):
@@ -187,6 +178,8 @@ def compare(protocol, records, *, symbol, as_of, model_revision):
         audit["reason"] = "Validación prospectiva superada" if audit["winner"] else "Ventaja neta insuficiente frente a efectivo y alternativa"
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         audit["reason"] = str(error)
+    audit["reason_code"]=("validated_winner" if audit["winner"] else "model_rejected"
+                          if "comparisons" in audit else "insufficient_sample")
     return audit
 
 # A local analysis ledger is separate from the wallet. Its timestamps come from
@@ -222,7 +215,7 @@ class ForwardLedger:
         migrate(db, "external-model", external_challenger.MIGRATIONS)
         return db
 
-    def register(self, *, symbol, blocks, period_seconds, expires_at):
+    def register(self, *, symbol, blocks, period_seconds, expires_at, native=False):
         from contextlib import closing
 
         now = self.clock()
@@ -240,10 +233,15 @@ class ForwardLedger:
             raise ValueError("Invalid prospective trial")
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            for (raw,) in db.execute("SELECT payload FROM trials WHERE symbol=?", (symbol,)):
+            predecessor = None
+            for prior, raw in db.execute("SELECT id,payload FROM trials WHERE symbol=? ORDER BY rowid", (symbol,)):
                 previous = json.loads(raw)
+                predecessor = prior
                 if previous["blocks"][-1][1] > now and previous["model_revision"] == revision():
                     raise ValueError("An existing trial already covers this instrument")
+            if native:
+                protocol["dependencies"] = forward_protocol.components()
+                protocol["family"] = forward_protocol.register_family(db,symbol,period_seconds,predecessor)
             protocol["learning_candidates"] = external_challenger.snapshot(db,symbol,period_seconds,as_of=now)
             champion = external_challenger.decision(db,symbol,revision(),now)
             if champion.get("winner"):
@@ -268,6 +266,9 @@ class ForwardLedger:
         with closing(self._open()) as db, db:
             p = self._protocol(db, trial)
             period = p["period_seconds"]
+            if "family" in p and (p["model_revision"] != revision() or
+                                    now-slot > min(60,period/4) or digest(p) != trial):
+                raise ValueError("Late or incompatible native forecast")
             if (not any(a <= slot < b and (slot-a) % period == 0 for a,b in p["blocks"])
                     or not number(trained_through) <= slot <= now < slot+period
                     or sorted(candidates) != sorted(METHODS)):
@@ -287,6 +288,10 @@ class ForwardLedger:
         now = self.clock()
         with closing(self._open()) as db, db:
             p = self._protocol(db, trial)
+            if "family" in p and (p["model_revision"] != revision() or
+                                   now-slot-p["period_seconds"] > min(60,p["period_seconds"]/4)
+                                   or digest(p) != trial):
+                raise ValueError("Late or incompatible native outcome")
             record = db.execute("SELECT frozen,payload FROM predictions WHERE trial=? AND slot=?", (trial, slot)).fetchone()
             if record is None or now < slot + p["period_seconds"] or sorted(candidates) != sorted(METHODS):
                 raise ValueError("No matured, frozen pair")
@@ -313,6 +318,7 @@ class ForwardLedger:
         import sqlite3
 
         unavailable = dict(status="abstain", winner=None, scope=symbol,
+                           reason_code="insufficient_sample",
                            reason="Sin validación prospectiva emparejada para este mercado.")
         if not self.path.is_file():
             return unavailable
@@ -321,8 +327,14 @@ class ForwardLedger:
                 return unavailable
             for identifier, raw in db.execute("SELECT id,payload FROM trials WHERE symbol=? ORDER BY rowid DESC", (symbol,)):
                 p = json.loads(raw)
-                if p["registered_at"] > as_of or p["model_revision"] != revision() or p["expires_at"] <= as_of:
+                if p["registered_at"] > as_of:
                     continue
+                if p["instrument"]!=symbol or digest(p)!=identifier:
+                    return dict(unavailable,reason_code="instrument_changed")
+                if p["model_revision"] != revision():
+                    return dict(unavailable,reason_code="revision_changed")
+                if p["expires_at"] <= as_of:
+                    return dict(unavailable,reason_code="expired")
                 if p["blocks"][-1][1] > as_of:
                     return production_routes.overlay(db,symbol,revision(),as_of,dict(unavailable, protocol_sha256=identifier, reason="Ventanas prospectivas pendientes."))
                 report = self._trial_report(db, identifier, p, as_of)

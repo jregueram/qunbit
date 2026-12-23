@@ -156,6 +156,9 @@ def read_role(i, m, asset, base, venue, buy, now, m_all):
                 max(0, m["turnover_chf"].get(year, 0) / equity - 1) / 5,
                 "Rotación registrada respecto al patrimonio",
             )
+    if i == 16 and buy and m.get("reference")=="USD":
+        total=m["total_usd"]
+        return risk(max(0,.1-m["parts_usd"].get("USD_cash",0)/total)*10 if total>0 else 1,"Reserva de liquidez USD")
     if i == 16 and buy and m["total_chf"] > 0:
         return risk(
             max(0, 0.1 - m["parts_chf"]["CHF"] / m["total_chf"]) * 10,
@@ -197,10 +200,9 @@ def read_role(i, m, asset, base, venue, buy, now, m_all):
             "Pérdida observada en la selección histórica EUR",
         )
     if i == 22 and buy:
-        equity = m["after_chf"] - m["change_chf"]
-        return risk(
-            -m["change_chf"] / equity * 5, "Pérdida relativa en el escenario de crisis"
-        )
+        suffix="usd" if m.get("reference")=="USD" else "chf"
+        change=m["change_"+suffix];equity=m["after_"+suffix]-change
+        return risk(-change/equity*5 if equity>0 else 1,"Pérdida relativa en el escenario de crisis")
     if i == 23 and buy and m["mid_value_chf"] > 0:
         return risk(
             1 if not m["complete"] else 10 * (1 - m["valued_chf"] / m["mid_value_chf"]),

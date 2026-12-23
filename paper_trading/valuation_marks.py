@@ -19,12 +19,20 @@ CREATE TABLE IF NOT EXISTS market_valuation_current(
 
 
 class StaleValuationInput(Denied):
-    def __init__(self, row, native, fx):
+    def __init__(self, row, native, fx, now=None):
         super().__init__(
             409,
             "El libro o la conversión a CHF no tienen precios vigentes en ambos lados.",
         )
         self.row, self.native, self.fx = row, native, fx
+        self.failures = {}
+        if now is not None:
+            from paper_trading.native_currency import freshness
+            for name, book in (("native",native),("settlement_fx",fx)):
+                if name=="settlement_fx" and row.get("quote")=="CHF":continue
+                state=freshness(book,now)
+                if state!="fresh":self.failures[name]=state
+        self.native_fresh = now is not None and current(native,now)
 
 
 def current(book, now):

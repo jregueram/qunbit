@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = Path(os.environ.get("QUNBIT_ANDROID_TOOLS", ROOT / ".tools" / "android"))
+TOOLS = ROOT / ".tools" / "android"
 SOURCE = ROOT / "android"
 TARGET = ROOT / "dist" / "qunbit-v1.1-beta-debug.apk"
 LAN_TARGET = ROOT / ".tools" / "qunbit-lan" / "qunbit-v1.1-beta-lan.apk"
@@ -96,14 +96,14 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
     android = TOOLS / "build" / "android-15"
     java = jdk / "java.exe"
     signer = android / "lib" / "apksigner.jar"
-    build_dir = Path(os.environ.get("QUNBIT_ANDROID_BUILD_DIR") or TOOLS)
-    build_dir.mkdir(parents=True, exist_ok=True)
     keys = TOOLS / "keys"
     keys.mkdir(exist_ok=True)
     env = os.environ.copy()
     # Local Android debug identity. Never included in the exported ZIP or APK.
     password = keys / "debug.password"
     key = keys / "debug.p12"
+    if (ROOT/".tools/approved-android.json").is_file() and not (key.is_file() and password.is_file()):
+        raise RuntimeError("Falta la identidad original de firma Android. No se generará una clave de sustitución.")
     if not password.exists():
         with password.open("x", encoding="ascii") as output:
             output.write(secrets.token_urlsafe(32))
@@ -135,7 +135,7 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
         )
     target = LAN_TARGET if ca_cert else TARGET
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=build_dir) as temp:
+    with TemporaryDirectory(dir=TOOLS) as temp:
         out = Path(temp)
         classes = out / "classes"
         classes.mkdir()
@@ -194,8 +194,6 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
             *classes.glob("**/*.class"),
         )
         with ZipFile(out / "base.apk", "a", compression=ZIP_STORED) as apk:
-            from android_qwen_runtime import package
-            package(apk)
             apk.write(out / "classes.dex", "classes.dex")
             # The predeployment view shares its HTML, charts, styles and brand files with the PC.
             for path in sorted((ROOT / "dashboard").rglob("*")):
@@ -231,11 +229,7 @@ def build(origin, ca_cert=None, device_token_file=None, manifest=None):
             out / "aligned.apk",
         )
         run(java, "-jar", signer, "verify", "--verbose", out / "signed.apk")
-        # Stage on the destination volume so publication stays atomic across drives.
-        with TemporaryDirectory(dir=target.parent) as stage_dir:
-            staged = Path(stage_dir) / target.name
-            shutil.copyfile(out / "signed.apk", staged)
-            staged.replace(target)
+        (out / "signed.apk").replace(target)
     print(target)
 
 

@@ -106,7 +106,7 @@ def empty():
                 by_utc_day={}, models_seen={})
 
 
-def result(db, now, since):
+def result(db, now, since, *, on_pair=None):
     from agents.opportunity_routing import POLICY, hash_value
     from paper_trading.entry_calibration import COST_EVIDENCE
     data = empty()
@@ -164,6 +164,8 @@ def result(db, now, since):
         net = outcome["gross_cents"] - outcome["reserved_exit_fee_cents"] - capital
         if plan:
             team_candidate.price(data["challenger"],plan,net)
+        if on_pair is not None:
+            on_pair(signal,net,capital,outcome["gross_cents"],sealed)
         kept = net if vote == "PASS" else 0
         data["priced"] += 1
         data["changed_priced"] += vote == "WAIT"

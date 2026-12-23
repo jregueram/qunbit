@@ -25,7 +25,7 @@ final class AppUpdates {
     private final SharedPreferences prefs;
     private Thread check, transfer;
     private boolean active;
-    private int shown;
+    private boolean manual;
     private File awaitingPermission;
     private AlertDialog progress;
     private final Runnable periodic = new Runnable() {
@@ -77,32 +77,47 @@ final class AppUpdates {
     }
 
     void fromNotice() {
-        shown = 0;
-        if (active) runCheck();
+        Toast.makeText(host, "En Más puedes buscar e instalar la actualización.", Toast.LENGTH_LONG).show();
+    }
+
+    void manualCheck() {
+        if (!active || transfer != null || awaitingPermission != null) return;
+        manual = true;
+        runCheck();
     }
 
     private void runCheck() {
         if (check != null || transfer != null || awaitingPermission != null) return;
+        final boolean requested = manual;
+        manual = false;
         check = new Thread(() -> {
             UpdateRelease release = null;
+            boolean failed = false;
             try {
                 AndroidReceipt.kick(host);
                 release = UpdateRelease.latest(host, null);
-                if (release != null) {
+                if (!requested && release != null && !SelfUpdate.prepare(host, release))
                     UpdateJob.notifyRelease(host, release);
-                    if (SelfUpdate.prepare(host, release)) release = null;
-                }
+            } catch (Exception error) {
+                failed = true;
+                android.util.Log.i("QunbitUpdate", "Check deferred: " + error.getClass().getSimpleName());
             }
-            catch (Exception ignored) { /* Network outages must not interrupt trading views. */ }
             final UpdateRelease found = release;
+            final boolean unavailable = failed;
             main.post(() -> {
                 check = null;
-                if (!active || host.isFinishing() || host.isDestroyed() || found == null || shown == found.code) return;
-                shown = found.code;
-                new AlertDialog.Builder(host).setTitle("Actualizar Qunbit")
-                        .setMessage("La versión " + found.name + " está disponible. Android te pedirá confirmar la instalación.")
-                        .setNegativeButton("Más tarde", null)
-                        .setPositiveButton("Descargar e instalar", (dialog, button) -> download(found)).show();
+                if (!active || host.isFinishing() || host.isDestroyed()) {
+                    manual = false;
+                    return;
+                }
+                if (!requested) {
+                    if (manual) runCheck();
+                    return;
+                }
+                manual = false;
+                if (found != null) download(found);
+                else Toast.makeText(host, unavailable ? "No se pudo consultar el canal privado."
+                        : "Qunbit está al día.", Toast.LENGTH_SHORT).show();
             });
         }, "qunbit-update-check");
         check.start();
@@ -118,7 +133,9 @@ final class AppUpdates {
         transfer = new Thread(() -> {
             File apk = null;
             try { apk = release.download(host); }
-            catch (Exception ignored) { /* Never pass an unverified file to the installer. */ }
+            catch (Exception error) {
+                android.util.Log.i("QunbitUpdate", "Download deferred: " + error.getClass().getSimpleName());
+            }
             final File ready = apk;
             final boolean cancelled = Thread.currentThread().isInterrupted();
             main.post(() -> {
@@ -134,7 +151,6 @@ final class AppUpdates {
                     return;
                 }
                 if (active) install(ready);
-                else shown = 0; // Offer it again when the user returns.
             });
         }, "qunbit-update-download");
         transfer.start();

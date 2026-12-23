@@ -1,6 +1,7 @@
 """Read-only evidence for the authenticated paper learning dashboard."""
 from contextlib import closing
 import json
+import re
 import sqlite3
 
 
@@ -73,9 +74,19 @@ def report(directory, now):
         receipt = json.loads((directory / "learning-recovery.json").read_text(encoding="utf-8"))
         stamp = datetime.datetime.fromisoformat(receipt["verified_utc"]).timestamp()
         expected = {"forward-model-comparison.sqlite3", "public-learning.sqlite3"}
-        if 0 < stamp <= now and set(receipt["databases"]) == expected:
-            recovery = {"verified": stamp, "database_count": len(expected), "archive_sha256": receipt["archive_sha256"]}
-    except (OSError, ValueError, KeyError, TypeError):
+        databases = receipt["databases"]
+        version = receipt.get("version", 1)
+        valid = version == 1 and set(databases) == expected
+        if version == 2 and receipt.get("scope") == "learning" and isinstance(databases, dict):
+            captured = datetime.datetime.fromisoformat(receipt["captured_utc"]).timestamp()
+            valid = (0 < captured <= stamp and expected.issubset(databases) and all(
+                re.fullmatch("[a-f0-9]{64}", entry["sha256"]) and entry["bytes"] > 0
+                and isinstance(entry["tables"], dict) and isinstance(entry["component_versions"], dict)
+                for entry in databases.values()))
+        if (valid and 0 < stamp <= now and re.fullmatch("[a-f0-9]{64}", receipt["archive_sha256"])):
+            recovery = {"verified": stamp, "database_count": len(databases), "archive_sha256": receipt["archive_sha256"],
+                        "version": version}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         pass
     from learning.autonomous_optimizer import status as optimizer_status
     try:

@@ -1,5 +1,7 @@
 import os
 import unittest
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -198,6 +200,8 @@ class CrossAssets(unittest.TestCase):
 
         env = {"APCA_API_KEY_ID": "local-example", "APCA_API_SECRET_KEY": "fixture"}
         with (
+            TemporaryDirectory() as isolated,
+            patch("backend.alpaca_paper99.ROOT", Path(isolated)),
             patch.dict(os.environ, env),
             patch.object(c, "_read", side_effect=fetch) as reader,
             patch.object(c.time, "time", return_value=AT),

@@ -145,6 +145,21 @@ class TradeExporter:
         self.fault = None
 
     def sync(self):
+        native=getattr(self.engine,"native_runtime",None)
+        if native is not None:
+            from scripts.release_host import put
+            with native.authority.executor.transaction(write=False) as db:
+                epoch,plan=native.authority.executor.epoch(db)
+                records=[json.loads(r[0]) for r in db.execute("SELECT receipt FROM native_order_fills ORDER BY rowid")]
+                rev=("native",epoch,len(records))
+            target=self.path.with_name("operaciones_qunbit_usd_usdt.json")
+            if rev!=self.last or not target.is_file():
+                put(target,json.dumps({"schema_version":2,"mode":"paper","reference":"USD",
+                    "crypto_reference":"USDT","epoch_sha256":epoch,
+                    "opening_equity_usd":plan["equity_usd_bid_mark"],
+                    "operations":records},ensure_ascii=False,allow_nan=False).encode("utf-8"))
+                self.last=rev
+            return
         with self.engine._conn() as db:
             rev = tuple(
                 db.execute("""SELECT (SELECT max(id) FROM fills),

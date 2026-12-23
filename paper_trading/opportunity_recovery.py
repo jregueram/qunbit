@@ -115,7 +115,8 @@ def transient_denial(error):
     """Keep a short recheck for a fresh price or a transient service denial."""
     from paper_trading.market_orders import QuoteChanged
     status=getattr(error,"status",None) or getattr(error,"code",None)
-    return isinstance(error,QuoteChanged) or status in (408,425,429,502,503,504)
+    from paper_trading.weekly_budget import PolicyChanged
+    return isinstance(error,(QuoteChanged,PolicyChanged)) or status in (408,425,429,502,503,504)
 
 def track_attempt(db, request_id, market, job, side, at, encoded):
     """An older grant cannot overwrite a newer attempt for the same signal."""
@@ -195,8 +196,15 @@ def record_outcome(db, key, decision, at, state, reason):
             or type(seq) is not int or seq<=0 or not isinstance(digest,str) or len(digest)!=64
             or any(c not in "0123456789abcdef" for c in digest)
             or type(at) not in (int,float) or not math.isfinite(at)
-            or state not in ("rejected","requote","retryable","superseded")):
+            or state not in ("rejected","requote","retryable","superseded","expired")):
         return
+    if state=="expired":
+        end=auth.get("expires")
+        issued=decision.get("at")
+        if (type(end) not in (int,float) or not math.isfinite(end)
+                or type(issued) not in (int,float) or not math.isfinite(issued)
+                or not issued < end <= at):
+            return
     newer=db.execute("SELECT revision,revision_at,seq FROM opportunity_rechecks WHERE id=?",(key,)).fetchone()
     if newer and newer[0]!=digest and (newer[1],newer[2])>(decision["at"],seq):
         state="superseded"

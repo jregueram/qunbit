@@ -8,11 +8,13 @@ import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicReference;
 
-/** User-started paper review worker. Credentials are scoped to the current session in memory. */
+/** User-started public statistics and shadow comparisons. Credentials are scoped to the current session in memory. */
 public final class PeerService extends Service {
+    @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
+        if (!AndroidReceipt.usbProof(this, writer, args)) super.dump(fd, writer, args);
+    }
+
     private static final String CHANNEL="qunbit-compute";
     private static final String ORIGIN=ServiceConfig.ORIGIN;
     static volatile boolean running;
@@ -40,7 +42,7 @@ public final class PeerService extends Service {
         notices.createNotificationChannel(new NotificationChannel(CHANNEL,"Cómputo de Qwen",NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop=PendingIntent.getService(this,1742,new Intent(this,PeerService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
         startForeground(1742,new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Qwen en segundo plano").setContentText("Disponible para analizar propuestas paper.")
+            .setContentTitle("Cómputo de Qunbit").setContentText("Estadísticas y comparaciones en segundo plano.")
             .setOngoing(true).addAction(android.R.drawable.ic_delete,"Detener",stop).build());
         session=sessionCookie();
         if(session.isEmpty() || !notices.areNotificationsEnabled()){halt();return START_NOT_STICKY;}
@@ -68,48 +70,67 @@ public final class PeerService extends Service {
             }
         }finally{c.disconnect();}
     }
+    private boolean generalAllowed(){
+        return !stopping && enabled(this) && session.equals(sessionCookie())
+            && getSharedPreferences("qunbit-general-compute",MODE_PRIVATE).getBoolean("enabled",false);
+    }
+    private boolean publicJob(DeviceQwen engine,String device,JSONObject job) throws Exception {
+        if(job==null || !generalAllowed())return false;
+        String id=job.getString("id"),token=job.getString("token");
+        double end=job.getDouble("expires");
+        if(!id.matches("[0-9a-f]{32}") || !token.matches("[0-9a-f]{64}") || !Double.isFinite(end)
+            || end*1000<=System.currentTimeMillis() || !generalAllowed())return false;
+        JSONObject payload=job.getJSONObject("payload"),result;
+        if("public_direction_5m_v1".equals(job.optString("kind")) && payload.length()==1 && payload.opt("prompt") instanceof String){
+            String value=engine.publicDirection(payload.getString("prompt"),end,this::generalAllowed);
+            result=new JSONObject().put("direction",value);
+        }else if("public_history_5m_v1".equals(job.optString("kind")) && payload.length()==1){
+            org.json.JSONArray values=payload.getJSONArray("returns_bp");
+            if(values.length()<32 || values.length()>141)return false;
+            int[] r=new int[values.length()];
+            for(int i=0;i<r.length;i++){
+                if(!(values.get(i) instanceof Integer))return false;
+                r[i]=values.getInt(i);
+            }
+            org.json.JSONArray starts=new org.json.JSONArray();
+            for(int i:HistoryWindows.nearest(r))starts.put(i);
+            result=new JSONObject().put("starts",starts);
+        }else if("public_return_summary_v1".equals(job.optString("kind")) && payload.has("returns_bp")){
+            org.json.JSONArray values=payload.getJSONArray("returns_bp");
+            int count=values.length(),sum=0,positive=0,min=10000,max=-10000;
+            if(count<1 || count>32)return false;
+            for(int i=0;i<count;i++){
+                if(!(values.get(i) instanceof Integer))return false;
+                int value=values.getInt(i);if(value < -10000 || value>10000)return false;
+                sum+=value;if(value>0)positive++;min=Math.min(min,value);max=Math.max(max,value);
+            }
+            result=new JSONObject().put("count",count).put("sum_bp",sum).put("positive",positive)
+                .put("minimum_bp",min).put("maximum_bp",max);
+        }else return false;
+        if(!generalAllowed() || end*1000<=System.currentTimeMillis())return false;
+        return post(new JSONObject().put("action","general_result").put("device_id",device)
+            .put("task_id",id).put("token",token).put("result",result)).optBoolean("accepted");
+    }
     private void poll(){
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         DeviceQwen engine=new DeviceQwen(this);
         String device=engine.installationId();
         try{
             while(!stopping){
+                boolean completed=false;
                 try{
                     AndroidReceipt.kick(this);
-                    JSONObject task=post(new JSONObject().put("action","peer_task").put("device_id",device)
-                        .put("device_name",android.os.Build.BRAND+" "+android.os.Build.MODEL)).optJSONObject("task");
-                    if(task!=null && task.getDouble("expires")*1000>System.currentTimeMillis()){
-                        CountDownLatch done=new CountDownLatch(1);
-                        String taskId=task.getString("id");
-                        String token=task.getString("token");
-                        double expires=task.getDouble("expires");
-                        AtomicReference<JSONObject> reported=new AtomicReference<>();
-                        engine.command("peer",new JSONObject().put("id",taskId).put("context",task.getString("prompt")).toString(),
-                            (id,state,text,ms)->{
-                                if("loading".equals(state))return;
-                                try {
-                                    String verdict=text.trim();
-                                    boolean usable="answer".equals(state) && ("PASS".equals(verdict) || "WAIT".equals(verdict));
-                                    JSONObject packet=new JSONObject().put("device_id",device).put("task_id",taskId).put("token",token);
-                                    if(usable && System.currentTimeMillis()<expires*1000){
-                                        packet.put("action","peer_vote").put("opinion",verdict);
-                                    }else{
-                                        String outcome=usable ? "late" : "answer".equals(state) && "ABSTAIN".equals(verdict) ? "abstained" : "error";
-                                        packet.put("action","peer_observation").put("status",outcome);
-                                    }
-                                    if(ms>0 && ms<=180000)packet.put("inference_ms",ms);
-                                    reported.set(packet);
-                                } catch(Exception ignored){} finally{done.countDown();}
-                            });
-                        if(done.await(185,TimeUnit.SECONDS)){
-                            JSONObject packet=reported.get();
-                            if(packet!=null)post(packet);
-                        }else{
-                            post(new JSONObject().put("action","peer_observation").put("device_id",device)
-                                .put("task_id",taskId).put("token",token).put("status","error"));
-                        }
+                    if(!enabled(this) || !session.equals(sessionCookie()))break;
+                    if(generalAllowed()){
+                        JSONObject claim=new JSONObject().put("action","peer_task_general").put("device_id",device).put("history_v1",true)
+                            .put("device_name",android.os.Build.BRAND+" "+android.os.Build.MODEL)
+                            .put("capacity",engine.capacity(this::generalAllowed));
+                        // One job per pull. Ignore any legacy private review, including after a server rollback.
+                        if(generalAllowed())completed=publicJob(engine,device,post(claim).optJSONObject("general"));
                     }
-                }catch(SecurityException revoked){break;}catch(InterruptedException stopped){break;}catch(Exception temporary){/* Retry on the next poll. */}
-                Thread.sleep(10000);
+                }catch(SecurityException revoked){break;}catch(InterruptedException stopped){break;}
+                catch(Exception temporary){/* Let the lease expire. Back off after an error. */}
+                Thread.sleep(completed ? 1500 : 10000);
             }
         }catch(InterruptedException stopped){Thread.currentThread().interrupt();}finally{halt();}
     }

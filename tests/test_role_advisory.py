@@ -89,6 +89,43 @@ class RoleAdvisoryTest(unittest.TestCase):
         with closing(advisory.connect(self.root)) as db:
             self.assertEqual(tuple(db.execute("SELECT choice,expected,correct FROM role_choices WHERE role=1").fetchone()),("B","A",0))
 
+
+    def test_incorrect_selection_retry_limit_preserves_rejection(self):
+        advisory.snapshot(self.root,time.time())
+        with closing(advisory.connect(self.root)) as db,db:
+            db.execute("UPDATE role_receipts SET state='suspended' WHERE role!=23")
+        calls=[]
+        def wrong(rows,packets,model):
+            calls.extend(r["role"] for r in rows)
+            return {p["id"]:next(k for k,v in p["choices"].items() if v=="Otro dato") for p in packets}
+        now=time.time()
+        for i in range(4):
+            advisory.step(self.root,now=now+i*400,generate=wrong,priority=self.urgent)
+        self.assertEqual(calls,[23,23,23])
+        with closing(advisory.connect(self.root)) as db,db:
+            self.assertEqual(tuple(db.execute("SELECT state,attempts,error,grounding FROM role_receipts WHERE role=23").fetchone()),
+                ("rejected",3,"IncorrectSelectionLimit","contradicted"))
+            self.assertEqual(db.execute("SELECT count(*) FROM role_choices WHERE role=23 AND correct=0").fetchone()[0],3)
+        self.assertFalse(advisory.context(self.root,roles={23}))
+        self.assertIsNone(advisory.status(self.root)["roles"][23]["receipt"])
+        # Legacy backlog with the same three actual incorrect choices must not invoke again.
+        with closing(advisory.connect(self.root)) as db,db:
+            db.execute("UPDATE role_receipts SET state='retrying',error='IncorrectSelection',next_try=0 WHERE role=23")
+        advisory.step(self.root,now=now+2000,generate=wrong,priority=self.urgent)
+        self.assertEqual(calls,[23,23,23])
+        # Fresh source cohort can be explicitly requested and validated independently.
+        with closing(sqlite3.connect(self.root/"agents.sqlite3")) as db,db:
+            db.execute("INSERT INTO cycles VALUES(2,'200',?)",(self.iso,))
+            raw=json.dumps(dict(status="funcional",source="new observation",metrics={"n":23},summary="new evidence",data_at=self.iso))
+            db.execute("INSERT INTO reviews VALUES(23,?,'200')",(raw,))
+        self.assertEqual(advisory.snapshot(self.root,now+2400,(23,)),"200")
+        def right(rows,packets,model):
+            return {p["id"]:next(k for k,v in p["choices"].items() if v not in ("Otro dato","Sin cobertura")) for p in packets}
+        advisory.step(self.root,now=now+2400,generate=right,priority=self.urgent)
+        with closing(advisory.connect(self.root)) as db:
+            self.assertEqual(tuple(db.execute("SELECT state,grounding FROM role_receipts WHERE role=23 AND cycle='200'").fetchone()),("completed","supported"))
+            self.assertEqual(db.execute("SELECT count(*) FROM role_choices WHERE cycle='100' AND role=23 AND correct=0").fetchone()[0],3)
+
     def test_validation_is_per_id_and_exact_model(self):
         rows=[{"role":1},{"role":3}]
         model=advisory.assignment(1)["model"]
@@ -170,6 +207,44 @@ class RoleAdvisoryTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT state FROM role_receipts WHERE cycle='old'").fetchone()[0],"superseded")
             self.assertEqual(db.execute("SELECT count(*) FROM batch_attempts WHERE state='interrupted'").fetchone()[0],2)
             self.assertIsNone(db.execute("SELECT actual_model FROM role_receipts WHERE role=1 AND cycle='100'").fetchone()[0])
+
+    def test_overdue_retry_precedes_new_background_demand_but_not_orders(self):
+        (self.root/"role-refresh-policy.json").write_text(json.dumps({"enabled":True,"interval_s":1800}))
+        now=time.time()
+        advisory.snapshot(self.root,now-2000)
+        with closing(advisory.connect(self.root)) as db,db:
+            db.execute("UPDATE role_receipts SET state='completed' WHERE role NOT IN (14,23)")
+            db.execute("UPDATE role_receipts SET state='retrying',next_try=?,attempts=2 WHERE role=14",(now-910,))
+            db.execute("UPDATE role_receipts SET state='retrying',next_try=?,attempts=1 WHERE role=23",(now-5,))
+        picked=[]
+        def fail(rows, packets, model):
+            picked.extend(r["role"] for r in rows)
+            raise ValueError("fixture")
+        with patch.object(advisory,"demand_roles",return_value=(23,)):
+            self.assertEqual(advisory.step(self.root,now=now,generate=fail,priority=lambda *_:True),"pretrade_priority")
+            self.assertEqual(picked,[])
+            advisory.step(self.root,now=now,generate=fail,priority=self.urgent)
+            self.assertEqual(picked,[14])
+            advisory.step(self.root,now=now+1,generate=fail,priority=self.urgent)
+            self.assertEqual(picked,[14,23])
+
+    def test_bounded_failure_and_contention_is_free(self):
+        now=time.time()
+        advisory.snapshot(self.root,now)
+        with closing(advisory.connect(self.root)) as db,db:
+            db.execute("UPDATE role_receipts SET state='completed' WHERE role!=23")
+            db.execute("UPDATE role_receipts SET attempts=3 WHERE role=23")
+        def raise_busy(*args,**kwargs):
+            raise advisory.ComputeBusy("test")
+        def fail(*args,**kwargs):
+            raise ValueError("fixture")
+        self.assertEqual(advisory.step(self.root,now=now,generate=raise_busy,priority=self.urgent),"busy")
+        with closing(advisory.connect(self.root)) as db:
+            self.assertEqual(tuple(db.execute("SELECT state,attempts FROM role_receipts WHERE role=23").fetchone()),("retrying",3))
+        advisory.step(self.root,now=now+360,generate=fail,priority=self.urgent)
+        with closing(advisory.connect(self.root)) as db:
+            self.assertEqual(tuple(db.execute("SELECT state,attempts,error,next_try FROM role_receipts WHERE role=23").fetchone()),("rejected",4,"ValueError",0))
+        self.assertEqual(advisory.step(self.root,now=now+1080,generate=fail,priority=self.urgent),"idle")
 
     def test_restart_and_suspend(self):
         advisory.snapshot(self.root,time.time())

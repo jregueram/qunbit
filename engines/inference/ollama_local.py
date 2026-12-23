@@ -2,6 +2,7 @@
 
 import json
 import math
+from engines.inference.host_capacity import INFERENCE_THREADS
 import urllib.request
 from engines.inference.resource_manager import compute_slot
 
@@ -50,20 +51,22 @@ def running():
     return request("/api/ps").get("models", [])
 
 
-def chat(messages, model=PRIMARY_MODEL, *, concise=False):
+def chat(messages, model=PRIMARY_MODEL, *, concise=False, timeout=600, slot_timeout=120, max_tokens=None):
     if model not in MODELS.values() or model in EMBEDDING_MODELS:
         raise ValueError("Invalid chat model")
 
+    if max_tokens is not None and (type(max_tokens) is not int or not 32<=max_tokens<=512):
+        raise ValueError("Invalid output budget")
     payload = {
         "model": model,
         "messages": messages,
         "stream": False,
-        "keep_alive": "60s" if model == PRIMARY_MODEL else 0,
+        "keep_alive": "60s" if model == PRIMARY_MODEL else "30s",
         "options": {
             "num_ctx": 8192 if model == PRIMARY_MODEL else 4096,
             "temperature": 0.2,
-            "num_predict": 512,
-            "num_thread": 2,
+            "num_predict": max_tokens if max_tokens is not None else 512,
+            "num_thread": INFERENCE_THREADS,
         },
     }
     # Short background reports need a visible answer within the output budget.
@@ -73,8 +76,8 @@ def chat(messages, model=PRIMARY_MODEL, *, concise=False):
                                 MODELS["documents"], MODELS["automation"]):
         payload["think"] = False
 
-    with compute_slot():
-        result = request("/api/chat", payload)
+    with compute_slot(timeout=slot_timeout):
+        result = request("/api/chat", payload,timeout=timeout)
 
     text = result.get("message", {}).get("content", "").strip()
     if not text:

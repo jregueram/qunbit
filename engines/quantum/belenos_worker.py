@@ -118,14 +118,16 @@ class Rejected(Exception):
     """The provider explicitly rejected the request before creating a job."""
 
 
-def submit(payload):
+def submit(payload, *, max_duration=LIMIT):
     import requests
 
+    if type(max_duration) is not int or not 1 <= max_duration <= LIMIT:
+        raise ValueError("Invalid hardware time limit")
     with requests.Session() as session:
         session.trust_env = False
         response = session.post(
             HOST + "/api/job",
-            json=dict(payload, max_duration=LIMIT),
+            json=dict(payload, max_duration=max_duration),
             headers={"Authorization": "Bearer " + os.environ["QUNBIT_QUANDELA_TOKEN"]},
             allow_redirects=False,
             timeout=(3, 10),

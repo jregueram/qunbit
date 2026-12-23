@@ -44,6 +44,16 @@ def available(origin, *, remote, timeout):
         return False
 
 
+def local_status(origin):
+    """Distinguish a delayed, validated paper configuration response from failure."""
+    start = time.monotonic()
+    ready = available(origin, remote=False, timeout=10)
+    elapsed = time.monotonic() - start
+    if not ready:
+        return False, "HP sin respuesta"
+    return True, "HP en paper (respuesta lenta)" if elapsed > 2 else "HP en paper"
+
+
 def dashboard_stamp(directory):
     """Read metadata for the installed web client, including added or removed assets."""
     files = []
@@ -85,10 +95,15 @@ def open_panel(origin, *, local, relay, profile, reconnect):
     profile.mkdir(parents=True, exist_ok=True)
     dashboard = Path(__file__).resolve().parents[1] / "dashboard"
     installed = dashboard_stamp(dashboard) if local else ()
-    window = webview.create_window("Qunbit · Escritorio", origin, width=1280, height=800,
+    icon = profile.parent / "qunbit.ico"
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Qunbit.Desktop")
+    window = webview.create_window("Qunbit", origin, width=1280, height=800,
                                    min_size=(760, 520), background_color="#111611", text_select=True)
     closed = threading.Event()
     requested = threading.Event()
+    display_status = threading.Event()
     requested.set()
     remote = relay or ("" if local else origin)
 
@@ -96,21 +111,19 @@ def open_panel(origin, *, local, relay, profile, reconnect):
         nonlocal installed
         tablet = ""
         while not closed.is_set():
-            hp_ready = local and available(origin, remote=False, timeout=2)
+            hp_ready, hp = local_status(origin) if local else (False, "Cliente remoto")
             if hp_ready:
                 try:
                     installed = refresh_installed_panel(window, installed, dashboard_stamp(dashboard), origin)
                 except Exception:  # WebView may be navigating while the monitor checks.
                     pass
-            hp = ("HP en paper" if hp_ready else "HP sin respuesta") if local else "Cliente remoto"
             if requested.is_set():
                 requested.clear()
                 if remote:
-                    window.set_title("Qunbit · " + hp + " · Comprobando el acceso remoto…")
-                    # A user's launch or explicit menu choice can wake Render Free.
+                    # Keep the window caption stable while checking connectivity.
                     # Never poll the public gateway continually while the app is idle.
                     verified = available(remote, remote=True, timeout=23)
-                    if not verified and hp_ready:
+                    if not verified and hp_ready and not closed.is_set():
                         reconnect()
                     deadline = time.monotonic() + 55
                     while not verified and time.monotonic() < deadline and not closed.wait(3):
@@ -119,7 +132,10 @@ def open_panel(origin, *, local, relay, profile, reconnect):
                     tablet += " " + time.strftime("%H:%M:%S")
             if closed.is_set():
                 return
-            window.set_title(" · ".join(filter(None, ("Qunbit", hp, tablet))))
+            if display_status.is_set():
+                display_status.clear()
+                if sys.platform == "win32":
+                    ctypes.windll.user32.MessageBoxW(None, hp + "\n" + tablet, "Qunbit", 0x40)
             # Only the local process is monitored continuously.
             requested.wait(20)
 
@@ -127,6 +143,11 @@ def open_panel(origin, *, local, relay, profile, reconnect):
         closed.set()
         requested.set()
 
+    def request_status():
+        display_status.set()
+        requested.set()
+
     window.events.closed += close_monitor
-    menu = [Menu("Conexión", [MenuAction("Comprobar el acceso remoto", requested.set)])] if remote else []
-    webview.start(monitor, gui="edgechromium", private_mode=False, storage_path=str(profile), menu=menu)
+    menu = [Menu("Conexión", [MenuAction("Comprobar el acceso remoto", request_status)])] if remote else []
+    webview.start(monitor, gui="edgechromium", private_mode=False, storage_path=str(profile), menu=menu,
+                  icon=str(icon) if icon.is_file() else None)

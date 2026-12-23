@@ -45,7 +45,12 @@ def ingest(directory, owner, question, key, *, answer=None, model=None, allow_ne
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT source,question,answer FROM turns WHERE owner=? AND id=?",(owner,key)).fetchone()
         if row:
-            if row[0]!=source or unseal(row[1])!=question or (answer is not None and unseal(row[2])!=answer):
+            try:
+                matches=(row[0]==source and unseal(row[1])==question and
+                         (answer is None or unseal(row[2])==answer))
+            except (OSError,ValueError,TypeError):
+                matches=False
+            if not matches:
                 raise Denied(409,"Este identificador ya pertenece a otro mensaje.")
             return False
         if not allow_new:
@@ -76,6 +81,10 @@ def finish(directory,owner,key,answer,*,model=None):
 
 
 def recent(directory,owner):
+    return recent_with_status(directory, owner)[0]
+
+
+def recent_with_status(directory,owner):
     with closing(connect(directory)) as db:
         rows=db.execute("""SELECT t.id,t.source,t.started,t.question,
             t.finished,t.answer,m.model FROM turns t
@@ -84,14 +93,25 @@ def recent(directory,owner):
             WHERE t.owner=?
             ORDER BY t.started DESC,t.rowid DESC LIMIT 50""",(owner,)).fetchall()
     chat=[]
+    unavailable=0
     for key,source,at,question,end,answer,model in reversed(rows):
-        chat.append(dict(role="user",id=key,source=source,at=at,text=unseal(question)))
+        # DPAPI belongs to the original Windows profile. Never overwrite an
+        # unavailable turn or feed half a conversation to a local model.
+        try:
+            prompt=unseal(question)
+            reply=unseal(answer) if answer is not None else None
+            if not isinstance(prompt,str) or (answer is not None and not isinstance(reply,str)):
+                raise ValueError("chat_turn")
+        except (OSError,ValueError,TypeError):
+            unavailable+=1
+            continue
+        chat.append(dict(role="user",id=key,source=source,at=at,text=prompt))
         if answer is not None:
-            chat.append(dict(role="assistant",id=key,source=source,at=end,text=unseal(answer),model=model))
+            chat.append(dict(role="assistant",id=key,source=source,at=end,text=reply,model=model))
         elif time.time()-at>1900:
             chat.append(dict(role="assistant",id=key,source=source,at=at+1900,
                              text="El HP no terminó esta respuesta. Puedes volver a preguntarme."))
-    return chat
+    return chat,unavailable
 
 def revision(directory,owner):
     """The latest committed turn for this account, without decrypting the chat."""

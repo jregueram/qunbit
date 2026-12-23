@@ -25,7 +25,7 @@ from paper_trading.core_qpu_study import CoreStudy
 from paper_trading.v2_market import BAR_SECONDS, PAIRS, SCALE, Book, PublicBooks, stamp
 from paper_trading.v2_opportunities import scan
 from paper_trading.entry_fees import entry_reserve
-from paper_trading.v2_risk import loss_limit, veto
+from paper_trading.v2_risk import loss_limit, veto, recovery_policy, recovery_cash_cap
 from paper_trading.v2_sizing import MIN_TARGET_CENTS, cents, value, size_order
 from paper_trading.v2_stream import StreamingBooks
 
@@ -98,6 +98,11 @@ class Engine:
         self._committee_cycle = None
         self._committee_view = {}
         self._qpu_update=threading.Event()
+        from paper_trading.native_owner_runtime import has_epoch, NativeOwnerRuntime
+        self.native_runtime=None
+        if has_epoch(self.db):
+            self.native_runtime=NativeOwnerRuntime(self)
+            return
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(market_orders.SCHEMA)
@@ -146,6 +151,7 @@ class Engine:
                 raise
 
     def _verify(self):
+        if getattr(self,'native_runtime',None) is not None:return self.native_runtime.authority.executor.verify()
         with self._conn() as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise RuntimeError("SQLite no íntegro")
@@ -174,6 +180,12 @@ class Engine:
             try:
                 self._verify()
                 self._stop.clear()
+                if getattr(self,'native_runtime',None) is not None:
+                    self.native_runtime.prepare()
+                    self._worker=threading.Thread(target=self.native_runtime.run,name="qunbit-native-paper",daemon=True)
+                    self._lease=lease
+                    self._worker.start()
+                    return
                 self._scan_inputs.clear()
                 self._rotation_until.clear()
                 self._advice = (None, 0)
@@ -196,6 +208,11 @@ class Engine:
     def close(self):
         with self._lifecycle:
             self._stop.set()
+            if getattr(self,'native_runtime',None) is not None:
+                if self._worker:self._worker.join()
+                self._worker=None
+                if self._lease:self._lease.__exit__(None,None,None);self._lease=None
+                return
             if hasattr(self.registry,"physical"):self.registry.physical.unsubscribe(self._qpu_update)
             self._pending.set()
             if self._worker:
@@ -279,6 +296,9 @@ class Engine:
             logging.getLogger(__name__).warning("No se pudo guardar el incidente del motor (%s)", type(exc).__name__)
 
     def _latched(self, halted):
+        if getattr(self,'native_runtime',None) is not None:
+            self.native_runtime.authority.executor.set_halted(halted)
+            return self.state()
         with self._conn(True) as db:
             db.execute("UPDATE portfolio SET halted=? WHERE id=1", (int(halted),))
         return self.state()
@@ -309,6 +329,9 @@ class Engine:
         """One isolated cycle for verification. The autonomous runner owns the same lease."""
         with exclusive(self.directory / "automatic-authority"):
             self._verify()
+            if getattr(self,'native_runtime',None) is not None:
+                self.native_runtime.prepare()
+                return self.native_runtime.tick()
             return self._tick()
 
     def _refresh_bars(self):
@@ -842,8 +865,13 @@ class Engine:
 
     def hybrid_direction(self, symbol, bars, book, now, technical_side, equity, cash, held, *, legs=1):
         """Use the forecast target before asking the committee about a particular side."""
-        probe_side = technical_side if technical_side in ("buy", "sell") else "buy"
-        evidence, _ = self.hybrid_proposal(symbol, bars, book, now, probe_side, {}, equity, cash, held, legs=legs)
+        probe = dict(source="technical_side", confidence=None, as_of=now, rule="forecast_target_vs_position")
+        if type(technical_side) is not str or technical_side not in ("buy", "sell", "hold"):
+            return "hold", dict(target_fraction=None, reason="invalid_technical_signal",
+                                technical_probe=dict(probe, label="invalid"))
+        evidence, _ = self.hybrid_proposal(symbol, bars, book, now, technical_side, {}, equity, cash, held,
+                                           legs=legs, probe_only=True)
+        evidence = dict(evidence, technical_probe=dict(probe, label=technical_side))
         target = evidence.get("target_fraction")
         if target is None:
             return "hold", evidence
@@ -851,13 +879,13 @@ class Engine:
         desired = D(str(target)) * D(str(equity))
         return ("buy" if desired > current else "sell" if desired < current else "hold"), evidence
 
-    def hybrid_proposal(self, symbol, bars, book, now, side, verdict, equity_chf, cash_chf, held_units, *, legs=1):
+    def hybrid_proposal(self, symbol, bars, book, now, side, verdict, equity_chf, cash_chf, held_units, *, legs=1, probe_only=False):
         """One proposal on time-stamped native returns and the current CHF balance sheet."""
         from paper_trading.hybrid_allocation import propose
         from paper_trading.v2_sizing import FEE
 
         equity = D(str(equity_chf))
-        if equity <= 0 or side not in ("buy", "sell"):
+        if equity <= 0 or (side not in ("buy", "sell") and not (probe_only is True and side == "hold")):
             return {"target_fraction": None, "reason": "sin_capital_o_senal", "method": None}, 0.0
         weight = float(D(str(held_units)) * book.mid / equity)
         closes = [(float(end), float(price)) for end, price, known in bars if end <= now and known <= now]
@@ -886,6 +914,8 @@ class Engine:
             return evidence, 0.0
         if not 0 <= target <= 1:
             raise ValueError("Objetivo híbrido fuera del intervalo de la cartera")
+        if probe_only:
+            return evidence, 0.0
         fraction = float(target) if side == "buy" else max(0.0, weight - float(target))
         return evidence, min(1.0, fraction)
 
@@ -914,13 +944,14 @@ class Engine:
             return "emergency_stop"
         if regime and (not regime["allow"] or asset_room == 0 or basket_room == 0):
             return "weekly_regime_protection"
-        if self.autonomous_paper:
-            return "insufficient_cash" if side == "buy" and cash <= 0 else None
         if side == "buy":
-            if reason := loss_limit(equity,account["peak"],account["day_open"]):
+            if reason := loss_limit(equity,account["peak"],account["day_open"],policy=recovery_policy(self.directory) if self.autonomous_paper else None):
                 return reason
             if account["risk_session"].stopped_at is not None:
                 return "session_loss_stop"
+            if self.autonomous_paper:
+                # Preserve autonomous capital allocation without defeating hard stops.
+                return "insufficient_cash" if cash <= 0 else None
             if portfolio_risk.spendable_cash(equity,cash) == 0:
                 return "portfolio_exposure_limit"
         return None
@@ -978,6 +1009,9 @@ class Engine:
         holding = holdings[asset]
         limits=None
         if signal=="buy":
+            recovery=recovery_cash_cap(equity,account["peak"],recovery_policy(self.directory) if self.autonomous_paper else None)
+            if recovery is not None:
+                cash_budget=min(holdings["CHF"] if cash_budget is None else cash_budget,recovery)
             limits=campaign_limits.allowance(campaign_limits.snapshot(db,holdings,marks,equity),asset,"kraken")
             if limits:
                 cash_budget=min(holdings["CHF"] if cash_budget is None else cash_budget,limits["permitted_cents"])
@@ -1051,6 +1085,7 @@ class Engine:
             exposure=exposure,
             halted=account["halted"],
             autonomous=self.autonomous_paper,
+            policy=recovery_policy(self.directory) if self.autonomous_paper else None,
         )
         if block:
             return block
@@ -1064,6 +1099,7 @@ class Engine:
         if global_block:
             return global_block
         if dry_run:return "eligible"
+        proof={}
         if self.autonomous_paper:
             from learning.qwen_rules import final_decision,record_decision
             decision=final_decision("kraken:"+PAIRS[asset],signal,now,str(D(qty)/SCALE),final_readings,eligible_scope=False)
@@ -1101,6 +1137,14 @@ class Engine:
             record_decision(self.directory,ledger_id,decision)
             if decision["action"] != "pass":
                 return "abstencion_control_paper"
+        from paper_trading.order_contract import commit_error
+        commit_at=self.clock()
+        error=commit_error(book,commit_at,signal_expires=review_expires,grant_issued=proof.get("finished"),grant_expires=proof.get("expires"))
+        if error=="stale_quote":
+            raise ValueError("La cotización venció dentro de la transacción paper")
+        if error:
+            return "propuesta_requiere_nueva_revision"
+        now=commit_at
         db.execute(
             "INSERT INTO fills(cycle,asset,side,units,price,gross,fee,at,book_key) VALUES(?,?,?,?,?,?,?,?,?)",
             (cycle, asset, signal, qty, str(price), gross, fee, now, key),
@@ -1267,10 +1311,12 @@ class Engine:
         return list(self._iter_orders(db, limit))
 
     def orders(self, limit=100):
+        if getattr(self,'native_runtime',None) is not None:return self.native_runtime.orders(limit)
         with self._conn() as db:
             return self._orders(db, max(1, min(5000, int(limit))))
 
     def _state(self, *, history=False, connection=None, include_orders=True):
+        if getattr(self,'native_runtime',None) is not None:return self.native_runtime.state(include_orders=include_orders)
         with self._conn() if connection is None else nullcontext(connection) as db:
             row = db.execute("SELECT * FROM cycles ORDER BY id DESC LIMIT 1").fetchone()
             books = json.loads(row["books"]) if row else {}
@@ -1329,6 +1375,8 @@ class Engine:
                 "fill_count": fills,
                 "capital_chf": capital / 100,
                 "aggregate_risk": {
+                    "paper_recovery_policy": recovery_policy(self.directory) if self.autonomous_paper else None,
+                    "recovery_cash_cap_minor": recovery_cash_cap(equity,account["peak"],recovery_policy(self.directory)) if self.autonomous_paper else None,
                     "non_chf_chf": (equity - holdings["CHF"]) / 100,
                     "directional_crypto_chf": sum(
                         b["value_chf"] for b in balances if b["kind"] in {"crypto", "meme"}
@@ -1415,12 +1463,35 @@ class Engine:
                 out["universe_strategy"]=self.universe_strategy.snapshot
             return out
 
+    def native_rehearsal_cycle(self, authority, **kwargs):
+        from paper_trading.native_epoch_authorization import NativeRehearsalAuthority
+        from paper_trading.native_currency import NativeInputError
+        if not isinstance(authority,NativeRehearsalAuthority) or authority.scope!="owner":
+            raise NativeInputError("native_owner_scope_required")
+        if self.directory.resolve()!=authority.directory or not hasattr(self,"universe_strategy"):
+            raise NativeInputError("native_isolated_engine_required")
+        if not self._guard.acquire(blocking=False):raise NativeInputError("native_cycle_busy")
+        try:return self.universe_strategy.native_rehearsal_cycle(authority,**kwargs)
+        finally:self._guard.release()
+
+    def native_rehearsal_state(self, authority, *, marks, usdt_usd=None):
+        # The owner runtime never reads a member epoch, and this projection
+        # cannot switch the legacy production writer or activate a cutover.
+        from paper_trading.native_epoch_authorization import NativeRehearsalAuthority
+        from paper_trading.native_currency import NativeInputError
+        if not isinstance(authority,NativeRehearsalAuthority):
+            raise NativeInputError("native_authority_required")
+        return authority.portfolio_view(account_scope="owner",marks=marks,usdt_usd=usdt_usd)
+
     def state(self):
         return self._state()
 
     def stats(self):
+        if getattr(self,'native_runtime',None) is not None:return self.native_runtime.stats()
         with self._conn() as db:
             rows = v2_history.equity_series(db)
+            from backend.paper_display import historical_usd_points
+            usd_rows=historical_usd_points(db,rows)
             counts = {a: {"asset": a, "buys": 0, "sells": 0} for a in PAIRS}
             for a, side, n in db.execute(
                 "SELECT asset,side,count(*) FROM fills GROUP BY asset,side"
@@ -1487,6 +1558,7 @@ class Engine:
             "equity": [
                 {"at": stamp(t), "value_chf": v / 100} for t, v in rows
             ],
+            "equity_usd":usd_rows,
             "allocation": [
                 {"asset": b["asset"], "value_chf": b["value_chf"]}
                 for b in state["balances"]
@@ -1501,6 +1573,9 @@ class Engine:
         }
 
     def fund(self, asset, quantity, request_id):
+        if getattr(self,"native_runtime",None) is not None:
+            from backend.identity import Denied
+            raise Denied(409,"La campaña USD de 100 dólares tiene un capital sellado; no se modifica el histórico.")
         if (
             asset not in ASSETS
             or not isinstance(quantity, str)

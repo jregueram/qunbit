@@ -220,20 +220,14 @@ window.PersonalFinance = (() => {
     return bar;
   }
   function presentation(data) {
-    return data.profile?.currency || "CHF";
+    return data.profile?.currency || "USD";
   }
   function personalBase(data, currency) {
     const b=card("Patrimonio personal","fi-personal-wealth");
     const values=data.wealth_display || {};
-    const chf=values.CHF || (data.valuation?.currency==="CHF"?data.valuation:null);
-    b.append(node("strong",chf?money(chf.covered_total,"CHF","code"):"Sin valoración en CHF",chf?"fi-value":"fi-value fi-valuation-pending"));
-    if(chf && !chf.complete)b.append(node("small","Subtotal en CHF. Falta valorar "+chf.missing.join(", ")+"."));
-    const equivalents=node("div",null,"fi-equivalents");
-    for(const code of ["EUR","USD"]){
-      const value=values[code];
-      equivalents.append(node("span",value?.complete?money(value.covered_total,code,"code"):code+" · sin valoración completa"));
-    }
-    b.append(equivalents);
+    const chf=values.USD || (data.valuation?.currency==="USD"?data.valuation:null);
+    b.append(node("strong",chf?money(chf.covered_total,"USD","code"):"Sin valoración en USD",chf?"fi-value":"fi-value fi-valuation-pending"));
+    if(chf && !chf.complete)b.append(node("small","Subtotal en USD. Falta valorar "+chf.missing.join(", ")+"."));
     if(data.rates?.date){
       const source=node("small","Cambio de referencia del BCE · "+data.rates.date);
       b.append(source);
@@ -1024,6 +1018,11 @@ window.PersonalFinance = (() => {
       lab.append(link(label, "#" + to));
     lab.append(link("Comunidad de inversores", "/community.html"));
     grid.append(lab);
+    }
+    if (navigator.userAgent.includes("QunbitUpdates/1")) {
+      const updates = card("Qunbit para Android");
+      updates.append(link("Buscar e instalar actualización firmada", "/actualizar-qunbit"));
+      grid.append(updates);
     }
     if (data.alert_preferences) grid.append(alertPreferences(data, api));
     view.append(grid);

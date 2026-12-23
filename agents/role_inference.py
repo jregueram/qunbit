@@ -1,5 +1,6 @@
 """Local inference over immutable paper analyst observations. No order or external tools."""
 import json
+from engines.inference.host_capacity import INFERENCE_THREADS
 import math
 from engines.inference.ollama_local import MODELS, request
 from engines.inference.resource_manager import compute_slot
@@ -122,6 +123,9 @@ def background_request(endpoint,payload,timeout,yield_to):
             except OSError:
                 pass
             sock.close()
+            # Do not release the shared slot while its HTTP reader is still
+            # shutting down. Timeout is bounded by the original socket timeout.
+            done.wait(timeout=min(8,timeout))
 
 
 class Choices(dict):
@@ -129,17 +133,21 @@ class Choices(dict):
     performance=None
 
 
-def infer(rows,packets,model,*,yield_to=None):
+def request_for(rows,packets,model,*,route=None):
     keys=[str(r["role"]) for r in rows]
     if len(set(keys))!=len(keys) or [str(p["id"]) for p in packets]!=keys:
         raise ValueError("Mismatched exercise IDs")
     options={str(p["id"]):list(p["choices"]) for p in packets}
     schema={"type":"object","additionalProperties":False,
             "properties":{k:{"type":"string","enum":options[k]} for k in keys},"required":keys}
-    from agents import role_queue
+    from agents import role_queue, role_measurement
+    role=rows[0]["role"]
+    measured_mode=(len(rows)==1 and role_measurement.applicable(role,packets[0]["choices"],packets[0]["evidence"]))
     semantic = (len(rows)==1 and role_queue.applicable(rows[0]["role"],packets[0]["choices"],packets[0]["evidence"]))
     if semantic:
         schema["properties"][keys[0]]=role_queue.schema()
+    if measured_mode:
+        schema["properties"][keys[0]]={"type":"string","enum":sorted(role_measurement.VALUES[role])}
     guides=[]
     measured=[]
     for packet in packets:
@@ -158,13 +166,18 @@ def infer(rows,packets,model,*,yield_to=None):
             "Devuelve solo el objeto JSON con una letra por id.")
     if semantic:
         system = role_queue.PROMPT
-    payload={"model":model,"stream":False,"keep_alive":0,"format":schema,
+    payload={"model":model,"stream":False,"keep_alive":"30s","format":schema,
              "messages":[{"role":"system","content":system},{"role":"user","content":encode(
                  {"procedimientos":guides,"roles":measured})}],
-             "options":{"num_ctx":4096,"num_thread":2,"temperature":0,
+             "options":{"num_ctx":4096,"num_thread":INFERENCE_THREADS,"temperature":0,
                         "num_predict":(140 if model==MODELS["director"] else 16)+12*len(keys)}}
     if semantic:
         payload["options"]["num_predict"]=96
+    if measured_mode:
+        semantic=role_measurement.MODE
+        payload["messages"]=[{"role":"system","content":role_measurement.prompt(role)},
+                             {"role":"user","content":encode(packets[0]["evidence"])}]
+        payload["options"]["num_predict"]=48
     if model==MODELS["director"]:
         payload["think"]="low"
     elif model not in (MODELS["coding"],MODELS["verification"]):
@@ -179,8 +192,22 @@ def infer(rows,packets,model,*,yield_to=None):
         payload["prompt"]=(registered[0]["content"]+"<｜User｜>"+registered[1]["content"]
                            +"<｜Assistant｜><think>\n\n</think>\n\n")
         endpoint="/api/generate"
-    with compute_slot(timeout=0):
-        response=background_request(endpoint,payload,420,yield_to)
+    if route:
+        payload["options"]["num_ctx"]=route["num_ctx"]
+    return endpoint,payload,semantic,keys,options
+
+
+def infer(rows,packets,model,*,yield_to=None,route=None):
+    from agents import role_queue, role_measurement
+    endpoint,payload,semantic,keys,options=request_for(rows,packets,model,route=route)
+    # Bounded waiting prevents starvation against short competing jobs.
+    # The paper execution path never waits for this background worker.
+    with compute_slot(timeout=8 if yield_to is not None else 0):
+        from engines.inference import role_cuda
+        if role_cuda.eligible(model,route):
+            response=role_cuda.generate(payload,yield_to)
+        else:
+            response=background_request(endpoint,payload,route["deadline_s"] if route else 420,yield_to)
     if response.get("model")!=model or response.get("done") is not True:
         raise ValueError("Incomplete or misattributed Ollama batch")
     def unique(pairs):
@@ -196,6 +223,9 @@ def infer(rows,packets,model,*,yield_to=None):
         raise ValueError("Missing or unexpected role IDs")
     selections=Choices()
     for key in keys:
+        if semantic==role_measurement.MODE:
+            selections[int(key)]=role_measurement.translate(int(key),packets[0]["choices"],output[key])
+            continue
         if semantic:
             selections[int(key)]=role_queue.translate(packets[0]["choices"],output[key])
             continue
@@ -204,9 +234,15 @@ def infer(rows,packets,model,*,yield_to=None):
         selections[int(key)]=output[key]
     selections.performance={k:response.get(k) for k in ("load_duration","prompt_eval_duration",
                             "eval_duration","total_duration","prompt_eval_count","eval_count","done_reason")}
-    if semantic:
+    if semantic==role_measurement.MODE:
+        selections.performance.update(selection_mode=semantic,semantic_prompt=role_measurement.prompt(int(keys[0])),
+                                      semantic_readings=output,raw_selection=output_text)
+    elif semantic:
         selections.performance.update(selection_mode=role_queue.MODE,semantic_prompt=role_queue.PROMPT,semantic_readings=output,raw_selection=output_text)
     selections.performance["endpoint"]=endpoint
+    selections.performance["backend"]=response.get("backend","ollama")
+    if response.get("weight_sha256"):
+        selections.performance["weight_sha256"]=response["weight_sha256"]
     return selections
 
 

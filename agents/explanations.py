@@ -173,6 +173,18 @@ def display(value, unit=""):
 def explain(role, last, status, report_at):
     last = last or {}
     metrics = last.get("metrics", {})
+    if last.get("native_specialist") or ("native_specialist" in last and metrics.get("reference")=="USD"):
+        # Never display the archived EUR/CHF labels for a native USD report.
+        data_at=last.get("data_at")
+        if isinstance(data_at,(float,int)):
+            from datetime import datetime,timezone
+            data_at=datetime.fromtimestamp(data_at,timezone.utc).isoformat()
+        return dict(resumen=last["summary"],dictamen=None,referencias=[],evidencia=[],
+            interpretacion=("El ZBook ha reproducido el cálculo con las mismas observaciones."
+                            if status=="funcional" else "El especialista se abstuvo en esta evaluación."),
+            influencia="Informe consultivo. Las órdenes paper conservan la revisión independiente de riesgo.",
+            calidad=last.get("quality") or last["status"],fuente=last["source"],fecha_datos=data_at,
+            fecha_informe=report_at)
     evidence = []
     for spec in FIELDS[role].split(";"):
         key, label, *unit = spec.split("|")
@@ -248,6 +260,8 @@ def explain(role, last, status, report_at):
             influence="Un dictamen físico vigente para el instrumento limita su exposición. El comité puede autorizar una orden paper mientras falta un dictamen aplicable."
             interpretation="Cada recibo identifica si intervino una medición de IBM y registra el tamaño autorizado por el comité."
             verdict="Se aplican los objetivos físicos válidos a sus respectivos instrumentos." if op.get("hardware",{}).get("applicable") else "Sin dictamen físico aplicable a estas entradas."
+    if "native_specialist" in last:
+        influence="Revisión consultiva. La ejecución y el control de riesgo permanecen en el ZBook."
     return dict(
         resumen=summary,
         dictamen=verdict,

@@ -1,4 +1,4 @@
-"""Single lazily started scientific worker. A reader queue enforces a response deadline."""
+"""One lazily started scientific worker per executor thread. A reader queue enforces a response deadline."""
 import atexit
 import json
 import queue
@@ -66,5 +66,12 @@ class ScientificWorker:
                 raise
 
 
-worker = ScientificWorker()
-atexit.register(worker.close)
+_local = threading.local()
+
+
+def current_worker():
+    """Each pool thread owns its process, streams and failure recovery."""
+    if not hasattr(_local, "worker"):
+        _local.worker = ScientificWorker()
+        atexit.register(_local.worker.close)
+    return _local.worker

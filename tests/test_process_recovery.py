@@ -29,6 +29,7 @@ class Restart(unittest.TestCase):
                 "QUNBIT_PUBLIC_ORIGIN": f"http://127.0.0.1:{port}",
                 "QUNBIT_MODE": "paper",
                 "INVEST_MODE": "paper",
+                "PYTHONIOENCODING": "utf-8",
             }
             cmd = [
                 # The Windows venv launcher spawns a second process. Killing the
@@ -66,10 +67,15 @@ class Restart(unittest.TestCase):
                     self.assertEqual(err.exception.code, 401)
                     err.exception.close()
                     if attempt == 0:
-                        rival = subprocess.run(
-                            cmd, env=env, capture_output=True, timeout=8
-                        )
+                        # Use a file instead of Windows inherited anonymous
+                        # pipes; assert the actual exclusive-authority error.
+                        with tempfile.TemporaryFile() as output:
+                            rival = subprocess.run(cmd, env=env, stdout=output,
+                                stderr=subprocess.STDOUT, timeout=30)
+                            output.seek(0)
+                            diagnostic=output.read().decode("utf-8","replace")
                         self.assertNotEqual(rival.returncode, 0)
+                        self.assertIn("Ya existe una autoridad de ejecución",diagnostic)
                 finally:
                     proc.kill()
                     proc.wait(10)

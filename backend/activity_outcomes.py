@@ -120,7 +120,7 @@ def resolve_page(directory, proposals, now):
     history_rows, history_ok = _query(attempts, """SELECT request_id,seq,proposal_hash,at,state,reason FROM opportunity_outcomes
             WHERE request_id IN ({marks})""", market_ids, optional_table="opportunity_outcomes")
     for key, seq, digest, stamp, state, reason in history_rows:
-        if state in ("rejected","requote","retryable","superseded") and isinstance(reason,str):
+        if state in ("rejected","requote","retryable","superseded","expired") and isinstance(reason,str):
             historic[key,seq,digest] = dict(state=state,reason=reason[:500],at=stamp if _epoch(stamp) else None)
     final_ids = sorted({f"core/{a}/{c}/{s}" for a, c, s in core_keys.values()})
     core_rows, core_ok = _query(ledger, """SELECT rowid,asset,cycle,side,units,gross,fee,at FROM fills
@@ -155,11 +155,16 @@ def resolve_page(directory, proposals, now):
             result = dict(state="filled", receipt_id=ident, at=at)
         elif len(fills) > 1:
             result = dict(state="unknown")
-        elif historical and market_ok:
+        elif historical and market_ok and historical["state"]!="expired":
             result = historical
         elif failures and market_ok:
             reason, at = failures[0]
             result = dict(state="rejected", reason=reason, at=at if _epoch(at) else None)
+        elif (historical and historical["state"]=="expired" and market_ok and attempts_ok
+              and history_ok and _epoch(proof.get("expires")) and _epoch(now)
+              and proof["expires"]<=now and _epoch(historical.get("at"))
+              and proof["expires"]<=historical["at"]<=now):
+            result = dict(historical,at=proof["expires"],observed_at=historical["at"])
         elif ((core_ok and journal_ok) if key in core_keys else (market_ok and attempts_ok and history_ok)) and (
                 _epoch(proof.get("expires")) and _epoch(now) and proof["expires"] <= now):
             result = dict(state="expired", at=proof["expires"])
@@ -204,7 +209,10 @@ def amend_page(directory, page, sources, now):
                        and (not digest or _grant(f).get("proposal_hash")==digest)]
             if len(matches)!=1:
                 item["execution_outcome"] = {"state":"unknown","request_id":key}
-                item["summary"] = item["detail"] = "Propuesta registrada. Sin resolución confirmada en la consulta."
+                item["summary"] = "Propuesta registrada. Sin resolución confirmada en la consulta."
+                from backend.qwen_history import pretrade_detail
+                prior=pretrade_detail(source) if source.get("pretrade_required") else ""
+                item["detail"] = (prior+" "+item["summary"]).strip()
                 continue
             source = matches[0]
             from backend.proposal_activity import routing_evidence

@@ -14,13 +14,23 @@ def inputs(directory, now):
     path=Path(directory)/FILE
     if not path.is_file():
         return []
-    notes=context(directory,now=now,roles={6,30,32},limit=3)
+    from agents.role_advisory import refresh_interval
+    periodic=refresh_interval(directory) is not None
+    notes=context(directory,now=now,roles=None if periodic else {6,30,32},limit=40 if periodic else 3)
     if not notes:
         return []
     try:
         with closing(read(path)) as db:
             db.row_factory=sqlite3.Row
             results=[]
+            if periodic:
+                # Learn from distinct fresh evidence, oldest/unrepresented roles first.
+                used={(r[0],r[1],r[2]) for r in db.execute("SELECT cycle,role,fingerprint FROM study_inputs")}
+                previous={r[0]:r[1] for r in db.execute("""SELECT s.role,max(r.finished) FROM study_inputs s
+                    JOIN role_receipts r ON (r.cycle,r.role,r.fingerprint)=(s.cycle,s.role,s.fingerprint)
+                    GROUP BY s.role""")}
+                notes=[n for n in notes if (n["cycle"],n["role"],n["fingerprint"]) not in used]
+                notes.sort(key=lambda n:(previous.get(n["role"],0),n["role"]))
             for note in notes:
                 row=db.execute("SELECT * FROM role_receipts WHERE cycle=? AND role=?",
                                (note["cycle"],note["role"])).fetchone()
@@ -37,7 +47,7 @@ def inputs(directory, now):
                     "measurement":{"summary":packet["measurement"],"source":packet["source"],
                         "metrics":packet["metrics"],"data_at":at,"quality":packet["quality"]},
                     "shadow_hypothesis":{"model":row["actual_model"],"summary":row["summary"],"finished":row["finished"]}})
-            return results
+            return results[:8] if periodic else results
     except (sqlite3.Error,ValueError):
         return []
 

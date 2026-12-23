@@ -236,7 +236,20 @@ def financial_inputs(state, at, refresh=None):
     except OSError, ValueError, TypeError, KeyError:
         # A corrupt or missing research archive cannot disable the independent controls.
         ev = {}
-    if "cash_chf" in state and "equity_chf" in state:
+    native=state.get("native_portfolio")
+    if native is not None and state.get("reference")=="USD":
+        # Old FX training and venue observations remain historical; do not
+        # reinterpret them as native portfolio evidence.
+        for key in ("fx","venues","league","model"):
+            ev.pop(key,None)
+        if native.get("valuation_fresh") and native.get("equity_usd") is not None:
+            parts=[{"asset":"USD_cash","value_usd":float(native["cash_usd_mark"])}]
+            parts.extend({"asset":p["market"],"value_usd":float(p["value_usd"])} for p in native["positions"])
+            account=dict(reference="USD",mode=state["mode"],cash_usd=float(native["cash_usd_mark"]),
+                         equity_usd=float(native["equity_usd"]),balances=parts,halted=state.get("halted",False),
+                         reconciliation_required=state.get("reconciliation_required",False))
+            ev["account"]=Evidence(account,"simulacion","Native paper ledger USD: "+str(native["epoch_sha256"]))
+    elif "cash_chf" in state and "equity_chf" in state:
         account = {
             k: state.get(k)
             for k in (
@@ -268,7 +281,7 @@ def financial_inputs(state, at, refresh=None):
             "simulación",
             f"Libro paper del ciclo {state.get('cycle', 'local')} en CHF",
         )
-    if "orders" in state:
+    if "orders" in state and native is None:
         out = []
         for order in state["orders"]:
             fill = order.get("fill") or {}
@@ -333,7 +346,7 @@ def financial_inputs(state, at, refresh=None):
                 source + " · libros del ciclo",
             )
             from agents import venues
-            routes = venues.observed(b, source, (refresh or {}).get("venue_book"), state.get("asof") or at)
+            routes = venues.observed(b, source, (refresh or {}).get("venue_book"), state.get("asof") or at) if native is None else []
             if routes:
                 ev["venues"] = Evidence(routes, "mercado" if "kraken" in source.lower() else "prueba",
                     " · ".join(q["venue"] for q in routes), state.get("asof"),
@@ -401,6 +414,7 @@ def annotate(data, state, at, failures):
 
 
 def model_evidence(db, state, learn):
+    if state.get("reference")=="USD":return None # never update legacy EUR/CHF model with a native quote
     hist = state.get("history", {}).get("EUR", [])
     q = state.get("books", {}).get("EUR", {})
     t = max((q[k] for k in ("bid_at","ask_at") if q.get(k)), default=state.get("asof"))

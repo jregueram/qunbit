@@ -382,7 +382,7 @@ class MarketOrders:
                 self.stop_event.wait(delay)
                 now = self.engine.clock()
             if not all(book.current(now) for book in books):
-                raise valuation_marks.StaleValuationInput(row, native, fx)
+                raise valuation_marks.StaleValuationInput(row, native, fx, now=now)
             # Missing market metadata affects execution, never the observed valuation.
             fx_rules = None
             if fx:
@@ -460,7 +460,10 @@ class MarketOrders:
         self._terms(db, row, book, "buy", units, now, persist_observations=False)
 
     def _terms(self, db, row, book, side, units, now, *, automatic=False, persist_observations=True, committee=None):
-        if not book.current(now):
+        from paper_trading.order_contract import paper_route,commit_error
+        if not paper_route(row.get("venue")):
+            raise Denied(409,"Ruta paper no compatible")
+        if commit_error(book,now):
             raise Denied(409, "La cotización ha caducado")
         autonomous = automatic and getattr(self.engine, "autonomous_paper", False)
         conversion = check_market_lot(row,side,units)
@@ -541,6 +544,7 @@ class MarketOrders:
             exposure=related + value(held + sign * units, book.mid),
             halted=bool(account["halted"]),
             autonomous=autonomous,
+            policy=__import__("paper_trading.v2_risk",fromlist=["recovery_policy"]).recovery_policy(self.engine.directory) if autonomous else None,
         )
         reason = reason or session.gate(side, future, after_cash, autonomous=autonomous)
         study = getattr(self.engine, "diversified", None)
@@ -593,6 +597,9 @@ class MarketOrders:
         )
 
     def preview(self, market_key, side, quantity, *, automatic=False):
+        if getattr(self.engine,"native_runtime",None) is not None:
+            if automatic:raise Denied(409,"Native automatic route requires the native committee")
+            return self.engine.native_runtime.manual_preview(market_key,side,quantity)
         units = self._digest_inputs(side, quantity)
         row, book = self.quote_book(market_key)
         now = self.engine.clock()
@@ -631,6 +638,10 @@ class MarketOrders:
         quantum_receipt=None,
         committee_receipt=None,
     ):
+        if getattr(self.engine,"native_runtime",None) is not None:
+            if quantum_receipt is not None or committee_receipt is not None:
+                raise Denied(409,"Native automatic route requires the native committee")
+            return self.engine.native_runtime.manual_execute(market_key,side,quantity,request_id,quote_id)
         units = self._digest_inputs(side, quantity)
         if (
             not isinstance(request_id, str)
@@ -767,13 +778,16 @@ class MarketOrders:
             if side == "buy" and isinstance(committee,dict) and not getattr(self.engine, "autonomous_paper", False):
                 proposed_weekly = committee.get("weekly_policy")
                 if proposed_weekly is not None and proposed_weekly != weekly:
-                    raise Denied(409, "Cambió la política semanal desde la preselección. Se reevaluará la compra.")
+                    denial = Denied if weekly and not weekly["allow"] else weekly_budget.PolicyChanged
+                    raise denial(409, "Cambió la política semanal desde la preselección. Se reevaluará la compra.")
                 if weekly is not None:
                     at_commit = self.engine.clock()
                     active_weekly = weekly_budget.effective(db, self.engine.diversified, row["base"], row.get("asset_class"),
                                                            at_commit, committee, market_key, market=row, book=book)
-                    if active_weekly != weekly or not active_weekly["allow"]:
+                    if active_weekly and not active_weekly["allow"]:
                         raise Denied(409, "Cambió la política semanal durante la ejecución. Se reevaluará la compra.")
+                    if active_weekly != weekly:
+                        raise weekly_budget.PolicyChanged(409, "Cambió la política semanal durante la ejecución. Se reevaluará la compra.")
                     committee = {**committee, "weekly_policy": weekly}
                     if quantum_receipt is not None:
                         quantum_receipt = {**quantum_receipt, "committee": committee}
@@ -836,6 +850,21 @@ class MarketOrders:
                     now = self.engine.clock()
                     if not book.current(now) or now >= min(ticket["expires"], grant["pretrade_consensus"]["expires"]):
                         raise QuoteChanged(409, "La cotización o la autorización vencieron durante la comprobación final.")
+            # Manual and autonomous paths must both revalidate at the actual
+            # accounting boundary, including the last authorizations observed.
+            from paper_trading.order_contract import commit_error
+            commit_at=self.engine.clock()
+            proof=((committee or {}).get("qwen_final") or {}).get("pretrade_consensus") or {}
+            signal_end=(committee or {}).get("expires_at")
+            deadlines=[r.get("expires") for r in readings]
+            if quantum_receipt is not None:deadlines.append(quantum_receipt.get("expires_at"))
+            if signal_end is not None:deadlines.append(signal_end)
+            deadlines=[x for x in deadlines if x is not None]
+            if commit_error(book,commit_at,quote_expires=ticket["expires"],
+                    signal_expires=min(deadlines) if deadlines else None,
+                    grant_issued=proof.get("finished"),grant_expires=proof.get("expires")):
+                raise QuoteChanged(409,"La cotización o la autorización ha caducado antes de registrar la orden.")
+            now=commit_at
             sign = 1 if side == "buy" else -1
             risk_session.observe(equity, now).save(db)
             db.execute(

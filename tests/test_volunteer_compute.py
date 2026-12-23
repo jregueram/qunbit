@@ -109,3 +109,63 @@ class Contributions(unittest.TestCase):
         self.assertEqual(self.api("complete",packet).status_code, 401)
         self.assertNotIn(device, json.dumps(self.report().json))
         self.assertEqual(self.api("claim", {"credential":key2}).json["job"]["id"], outstanding["id"])
+
+
+    def test_personal_statistics_use_only_accepted_public_receipts(self):
+        import time
+        device=self.enroll()
+        url="/api/contributions/totals"
+        self.assertEqual(self.worker.get(url,base_url=self.origin).status_code,401)
+        self.assertEqual(self.member.get(url,base_url=self.origin).status_code,200)
+        for endpoint in ("state","agents","orders","learning/evidence"):
+            self.assertEqual(self.member.get("/api/"+endpoint,base_url=self.origin).status_code,401)
+        self.assertEqual(self.post(self.member,"control",{"action":"halt"}).status_code,401)
+        self.assertEqual(self.post(self.member,"community/register",{"email":"e@example.invalid","password":"testing-not-secret-123","role":"admin"}).status_code,400)
+        key2=secrets.token_hex(32)
+        self.assertEqual(self.post(self.member,"contributions/enroll",dict(self.enrollment,credential=key2)).status_code,200)
+        public.queue.submit(self.path,public.POOL,public.KIND,{"returns_bp":[9,-4,0]})
+        job=self.api("claim").json["job"]
+        packet=dict(credential=self.credential,id=job["id"],token=job["token"],result=public.summarize([9,-4,0]))
+        self.assertEqual(self.api("complete",packet).status_code,200)
+        self.assertEqual(self.api("complete",packet).status_code,200)
+        mine=self.api("stats").json
+        self.assertEqual(mine["mine"],{"tasks":1,"numerical_tasks":1,"returns":3,"forecasts":0})
+        self.assertEqual(mine["global_total"],mine["mine"])
+        other=self.api("stats",{"credential":key2}).json
+        self.assertEqual(other["mine"]["tasks"],0)
+        self.assertEqual(other["global_total"],mine["global_total"])
+        totals=self.member.get(url,base_url=self.origin).json
+        self.assertIsNone(totals["mine"])
+        self.assertEqual(totals["global_total"],mine["global_total"])
+        self.assertNotIn(device,json.dumps(mine))
+        self.assertNotIn(self.credential,json.dumps(mine))
+        self.assertEqual(self.api("stats",{"credential":secrets.token_hex(32)}).status_code,401)
+        self.assertEqual(self.report().json["public_compute"]["global_total"],mine["global_total"])
+        self.assertEqual(self.api("revoke").status_code,200)
+        self.assertEqual(self.api("stats").status_code,401)
+        self.assertEqual(self.member.get(url,base_url=self.origin).json["global_total"]["tasks"],1)
+
+    def test_normal_signup_on_fresh_client_preserves_owner_and_can_contribute(self):
+        newcomer=Client(self.admin.application,Response)
+        email="new-individual@example.invalid"
+        credentials={"email":email,"password":secrets.token_urlsafe(24),"remember":True}
+        response=self.post(newcomer,"community/register",credentials)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json["cash_chf"],100)
+        self.assertEqual(response.json["trades"],[])
+        cookies=response.headers.getlist("Set-Cookie")
+        self.assertTrue(any("qunbit-community=" in x for x in cookies))
+        self.assertFalse(any("qunbit-session=" in x for x in cookies))
+        for endpoint in ("state","me","orders","agents","learning/evidence","contributions/report"):
+            self.assertEqual(newcomer.get("/api/"+endpoint,base_url=self.origin).status_code,401)
+        self.assertEqual(self.post(newcomer,"control",{"action":"halt"}).status_code,401)
+        self.assertEqual(self.admin.get("/api/me",base_url=self.origin).status_code,200)
+        self.assertEqual(self.post(newcomer,"contributions/enroll",self.enrollment).status_code,200)
+        public.queue.submit(self.path,public.POOL,public.KIND,{"returns_bp":[2,-1,3]})
+        job=self.api("claim").json["job"]
+        self.assertEqual(self.api("complete",dict(credential=self.credential,id=job["id"],token=job["token"],result=public.summarize([2,-1,3]))).status_code,200)
+        mine=self.api("stats").json
+        self.assertEqual(mine["mine"]["returns"],3)
+        self.assertEqual(mine["global_total"]["returns"],3)
+        self.assertEqual(self.api("revoke").status_code,200)
+        self.assertEqual(self.api("stats").status_code,401)

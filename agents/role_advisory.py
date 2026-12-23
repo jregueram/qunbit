@@ -9,6 +9,7 @@ import sqlite3
 import time
 
 from agents.role_checks import VERSION, exercise, materialize
+from agents import role_measurement
 from agents.role_inference import assignment, BY_ROLE, encode, evidence_packet, infer
 from engines.inference.resource_manager import ComputeBusy
 
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS role_choices(cycle TEXT,role INTEGER,started REAL,ver
   options TEXT,actual_model TEXT,choice TEXT,expected TEXT,correct INTEGER,skills TEXT,
   PRIMARY KEY(cycle,role,started));
 CREATE TABLE IF NOT EXISTS chat_requests(role INTEGER PRIMARY KEY,seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS specialist_refresh(version TEXT,role INTEGER,cycle TEXT,
+  PRIMARY KEY(version,role));
 CREATE TABLE IF NOT EXISTS learning_requests(fingerprint TEXT PRIMARY KEY,seen REAL NOT NULL,cycle TEXT);
 CREATE TABLE IF NOT EXISTS cohorts(seq INTEGER PRIMARY KEY,cycle TEXT UNIQUE NOT NULL,
   source_at TEXT NOT NULL, captured REAL NOT NULL);
@@ -130,9 +133,17 @@ def request_learning(directory,evidence):
     phys=(evidence.get("quantum") or {}).get("physical_learning") or {}
     if fin.get("status")!="measured":
         return
-    anchor={k:fin.get(k) for k in ("closed_episodes","daily_returns_count","realized_pnl_chf")}
-    anchor.update(trials=exp.get("trials"),outcomes=exp.get("outcomes"),
-                  trained_samples=phys.get("trained_samples"),qpu_receipts=phys.get("receipts"))
+    if fin.get("reference")=="USD":
+        shadow=exp.get("hybrid_shadow") or {}
+        usdt=shadow.get("usdt_research") or {}
+        anchor=dict(epoch=fin.get("epoch"),operations=fin.get("operations"),
+                    outcomes=exp.get("outcomes",0),trained_samples=exp.get("external_learning_samples",0),
+                    settled_usd=(shadow.get("episodes") or {}).get("settled",0),
+                    settled_usdt=(usdt.get("episodes") or {}).get("settled",0))
+    else:
+        anchor={k:fin.get(k) for k in ("closed_episodes","daily_returns_count","realized_pnl_chf")}
+        anchor.update(trials=exp.get("trials"),outcomes=exp.get("outcomes"),
+                      trained_samples=phys.get("trained_samples"),qpu_receipts=phys.get("receipts"))
     if not any(v is not None for v in anchor.values()):
         return
     fingerprint=hashlib.sha256(encode(anchor).encode()).hexdigest()
@@ -140,11 +151,33 @@ def request_learning(directory,evidence):
         db.execute("INSERT OR IGNORE INTO learning_requests VALUES(?,?,NULL)",(fingerprint,time.time()))
 
 
+def refresh_interval(directory):
+    """Owner-approved periodic sampling; absent policy retains old fixture behavior."""
+    path=Path(directory)/"role-refresh-policy.json"
+    try:
+        p=json.loads(path.read_bytes())
+        seconds=p.get("interval_s")
+        if p.get("enabled") is True and type(seconds) is int and 900<=seconds<=86400:
+            return seconds
+    except (OSError,ValueError,TypeError):
+        pass
+    return None
+
+def refresh_due(db,directory,now):
+    interval=refresh_interval(directory)
+    if interval is None:return set()
+    rows=db.execute("""SELECT r.role,max(c.captured) FROM role_receipts r JOIN cohorts c USING(cycle)
+        WHERE c.protocol=? GROUP BY r.role""",(VERSION,)).fetchall()
+    last={r[0]:r[1] for r in rows}
+    return {role for role in BY_ROLE if now-last.get(role,0)>=interval}
+
 def snapshot(directory,now,opportunity=()):
     """Freeze a retained source cycle. Retried roles always see the same original bytes."""
     path=Path(directory)/"agents.sqlite3"
     if not path.is_file():
         return None
+    from agents import review_bus
+    batch=review_bus.latest(directory,now)
     with closing(connect(directory)) as work:
         last=work.execute("SELECT seq,cycle,captured FROM cohorts WHERE protocol=? ORDER BY seq DESC LIMIT 1",(VERSION,)).fetchone()
         purpose="bootstrap"
@@ -158,7 +191,20 @@ def snapshot(directory,now,opportunity=()):
                 return first[0]
             requests=[r[0] for r in work.execute("SELECT fingerprint FROM learning_requests WHERE cycle IS NULL")]
             # Coalesce waiting learning receipts; market requests keep their original journal time.
-            wanted=set(opportunity)
+            refresh=refresh_due(work,directory,now)
+            if batch and refresh_interval(directory) is not None:
+                # One first observation of the new protocol per active role. Keep prior receipts intact.
+                if last["cycle"].isdecimal() and int(batch["cycle"])>int(last["cycle"]):
+                    done={v[0] for v in work.execute("SELECT role FROM specialist_refresh WHERE version=?",
+                                                     (review_bus.kernel.VERSION,))}
+                    refresh.update({int(n) for n in batch["reports"]}-done)
+                    # One fresh measurement for each typed reader, including
+                    # after a protocol transition. Never reopen an older trial.
+                    typed={v[0] for v in work.execute("SELECT role FROM specialist_refresh WHERE version=?",
+                                                      (role_measurement.MODE,))}
+                    refresh.update(n for n in role_measurement.VALUES if n not in typed
+                                   and batch["reports"].get(str(n),{}).get("status")=="funcional")
+            wanted=set(opportunity)|refresh
             if requests:
                 wanted.update((6,30,32))
             already={r[0] for r in work.execute("""SELECT DISTINCT r.role FROM role_receipts r JOIN cohorts c USING(cycle)
@@ -167,6 +213,7 @@ def snapshot(directory,now,opportunity=()):
             if not wanted:
                 return last["cycle"]
             purpose=("learning" if requests and wanted.intersection({6,30,32}) else
+                     "refresh" if wanted.intersection(refresh) else
                      "chat" if wanted.issubset(set(recent_chat(directory,now))) else "opportunity")
         with closing(read(path)) as source:
             source.execute("BEGIN")
@@ -176,10 +223,21 @@ def snapshot(directory,now,opportunity=()):
                 ORDER BY seq DESC LIMIT 1""",(last["seq"] if last else 0,)).fetchone()
             if not row:
                 return last["cycle"] if last else None
+            if batch:
+                picked=source.execute("SELECT seq,cycle,at FROM cycles WHERE cycle=? AND at=? AND seq>?",
+                     (batch["cycle"],batch["at"],last["seq"] if last else 0)).fetchone()
+                if picked:
+                    row=picked
+                else:
+                    batch=None
             seq,cycle,at=row
             rows=source.execute("""SELECT r.role,r.output FROM reviews r JOIN roles s ON r.role=s.id
                 WHERE r.cycle=? AND s.suspended=0 ORDER BY r.role""",(cycle,)).fetchall()
         rows=[row for row in rows if row[0] in wanted]
+        if batch:
+            rows=[(n,json.dumps(dict(batch["reports"][str(n)],review_receipt=batch["proof"]),
+                                sort_keys=True,separators=(",",":"),allow_nan=False))
+                  if str(n) in batch["reports"] else (n,raw) for n,raw in rows]
         if not rows:
             return last["cycle"] if last else None
         with work:
@@ -190,6 +248,12 @@ def snapshot(directory,now,opportunity=()):
                     (cycle,role,fingerprint,source_json,source_at,source_status,requested_model,state)
                     VALUES(?,?,?,?,?,?,?,'pending')""",[(cycle,role,hashlib.sha256(raw.encode()).hexdigest(),
                     raw,at,json.loads(raw)["status"],assignment(role)["model"]) for role,raw in rows])
+                if batch:
+                    work.executemany("INSERT OR IGNORE INTO specialist_refresh VALUES(?,?,?)",
+                        [(review_bus.kernel.VERSION,n,cycle) for n,_ in rows if str(n) in batch["reports"]])
+                    work.executemany("INSERT OR IGNORE INTO specialist_refresh VALUES(?,?,?)",
+                        [(role_measurement.MODE,n,cycle) for n,_ in rows if n in role_measurement.VALUES
+                         and batch["reports"].get(str(n),{}).get("status")=="funcional"])
                 if requests and purpose=="learning":
                     work.executemany("UPDATE learning_requests SET cycle=? WHERE fingerprint=? AND cycle IS NULL",
                                      [(cycle,key) for key in requests])
@@ -202,6 +266,8 @@ def snapshot(directory,now,opportunity=()):
                         continue
                     for table in ("batch_attempts","role_choices","retrieval_hits","evidence_vectors","vector_runs","role_receipts","cohorts"):
                         work.execute("DELETE FROM "+table+" WHERE cycle=?",(key,))
+        if added and batch and any(str(n) in batch["reports"] for n,_ in rows):
+            review_bus.used(directory,batch)
         return cycle
 
 
@@ -247,7 +313,7 @@ def public_receipt(row):
     return result
 
 
-def context(directory, *, now=None, cutoff=None, limit=4, roles=None, max_data_age=None):
+def context(directory, *, now=None, cutoff=None, limit=4, roles=None, max_data_age=None, operational=False):
     now=time.time() if now is None else now
     bound=min(cutoff,now) if cutoff is not None else now
     path=Path(directory)/FILE
@@ -260,6 +326,9 @@ def context(directory, *, now=None, cutoff=None, limit=4, roles=None, max_data_a
             if roles is not None and not allowed:
                 return []
             restriction=(" AND role IN ("+",".join("?" for _ in allowed)+")") if allowed else ""
+            if operational:
+                # Newly sampled research metrics have no pretrade mandate.
+                restriction+=" AND json_extract(source_json,'$.native_specialist') IS NOT 1"
             rows=db.execute("SELECT "+PUBLIC_FIELDS+" FROM role_receipts WHERE state='completed' AND grounding='supported' AND check_version IS NOT NULL "
                             "AND finished BETWEEN ? AND ?"+restriction+" ORDER BY finished DESC,role LIMIT 240",
                             (bound-3600,bound,*allowed))
@@ -295,7 +364,10 @@ def status(directory):
     for role,item in roles.items():
         profile=assignment(role)
         item.update(mandate=profile["mandate"],assignment_reason=profile["reason"],vectors=[])
-    result={"roles":roles,"vectors":[],"mode":"initial_verification_then_on_demand"}
+    interval=refresh_interval(directory)
+    now=time.time()
+    result={"roles":roles,"vectors":[],"mode":"periodic_and_on_demand" if interval else "initial_verification_then_on_demand",
+            "refresh_interval_s":interval,"fresh_window_s":3600,"checked_at":now}
     path=Path(directory)/FILE
     if not path.is_file():
         return result
@@ -305,28 +377,41 @@ def status(directory):
             cohort=db.execute("SELECT cycle FROM cohorts WHERE protocol=? ORDER BY seq DESC LIMIT 1",(VERSION,)).fetchone()
             if not cohort:
                 return result
-            for row in db.execute("""SELECT r.role,r.state,r.error,r.cycle FROM role_receipts r JOIN cohorts c USING(cycle)
-                WHERE c.protocol=? AND c.seq=(SELECT max(c2.seq) FROM role_receipts r2 JOIN cohorts c2 USING(cycle)
-                WHERE r2.role=r.role AND c2.protocol=?)""",(VERSION,VERSION)):
+            for row in db.execute("""WITH latest AS (
+                SELECT r2.role,max(c2.seq) seq FROM role_receipts r2 JOIN cohorts c2 USING(cycle)
+                WHERE c2.protocol=? GROUP BY r2.role)
+                SELECT r.role,r.state,r.error,r.cycle FROM latest
+                JOIN cohorts c ON c.seq=latest.seq JOIN role_receipts r ON r.cycle=c.cycle AND r.role=latest.role
+                WHERE c.protocol=?""",(VERSION,VERSION)):
                 roles[row["role"]].update(state=row["state"],error=row["error"],latest_source_cycle=row["cycle"])
             for role,setting in roles.items():
                 row=db.execute("SELECT "+PUBLIC_FIELDS+" FROM role_receipts "
                                "WHERE role=? AND state='completed' AND check_version IS NOT NULL AND grounding='supported' ORDER BY finished DESC LIMIT 1",(role,)).fetchone()
+                setting["receipt_fresh"]=False
                 if row:
                     setting["receipt"]=public_receipt(row)
+                    setting["receipt_fresh"]=bool(row["finished"] is not None and 0<=now-row["finished"]<=3600)
+                attempt=db.execute("""SELECT r.state,r.error,r.started,r.finished,c.captured,c.purpose
+                    FROM role_receipts r JOIN cohorts c USING(cycle)
+                    WHERE r.role=? AND c.protocol=? ORDER BY c.seq DESC LIMIT 1""",(role,VERSION)).fetchone()
+                if attempt:
+                    setting["last_attempt"]=dict(attempt)
                 past=db.execute("SELECT actual_model,grounding,grounding_reason,finished,cycle FROM role_receipts "
                                 "WHERE role=? AND state='completed' AND check_version IS NULL ORDER BY finished DESC LIMIT 1",
                                 (role,)).fetchone()
                 if past:
                     setting["historical"]=dict(past)
-            for entry in db.execute("""SELECT e.role,e.model,e.cycle,v.dim,v.finished,e.nearest_role,
+            for entry in db.execute("""WITH latest AS (
+                SELECT e2.role,e2.model,max(v2.finished) finished FROM vector_runs v2
+                JOIN evidence_vectors e2 USING(cycle,model) GROUP BY e2.role,e2.model)
+                SELECT e.role,e.model,e.cycle,v.dim,v.finished,e.nearest_role,
                 e.nearest_cycle,e.similarity FROM evidence_vectors e JOIN vector_runs v USING(cycle,model)
-                WHERE v.finished=(SELECT max(v2.finished) FROM vector_runs v2 JOIN evidence_vectors e2
-                ON (e2.cycle,e2.model)=(v2.cycle,v2.model) WHERE e2.role=e.role AND e2.model=e.model)
+                JOIN latest l ON l.role=e.role AND l.model=e.model AND l.finished=v.finished
                 ORDER BY e.role,e.model"""):
                 roles[entry["role"]]["vectors"].append(dict(entry))
             result["vectors"]=[dict(r) for r in db.execute(
-                """SELECT v.cycle,v.model,v.dim,v.n,v.finished FROM vector_runs v WHERE v.finished=(SELECT max(w.finished) FROM vector_runs w WHERE w.model=v.model) ORDER BY model""")]
+                """SELECT v.cycle,v.model,v.dim,v.n,v.finished FROM vector_runs v JOIN
+                (SELECT model,max(finished) finished FROM vector_runs GROUP BY model) USING(model,finished) ORDER BY model""")]
     except sqlite3.OperationalError as exc:
         result["error"]=type(exc).__name__
     return result
@@ -341,6 +426,18 @@ def skill_context(directory,role):
         return [],[]
     result=guidance(directory,role)
     return result.get("eligible",[]),result.get("instructions",[])
+
+
+def _queue_order(row, opportunity, now, periodic):
+    # A model's backoff and each requeue start a new wait. Protect order priority
+    # in step() before choosing any advisory work, including overdue samples.
+    ordinary=(row["role"] not in opportunity, row["purpose"]!="bootstrap")
+    if not periodic:
+        return (*ordinary, row["seq"],row["attempts"],row["role"])
+    ready=max(row["captured"],row["next_try"] or 0)
+    if now-ready>=900:
+        return (0,ready,row["seq"],row["role"])
+    return (1,*ordinary,row["attempts"],row["started"] or 0,row["seq"],row["role"])
 
 
 def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None):
@@ -358,21 +455,29 @@ def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None)
             # Request deadline is 420 s. An abandoned process can never permanently strand a role.
             db.execute("""UPDATE role_receipts SET state='retrying',error='Interrupted',next_try=?
                 WHERE state='running' AND started<?""",(now,now-480))
-            due=db.execute("""SELECT r.role,r.cycle,r.requested_model,r.attempts,r.error,c.seq,c.purpose FROM role_receipts r
+            # Terminalize already exhausted historical retries without invoking the model again.
+            db.execute("""UPDATE role_receipts SET state='rejected',error='IncorrectSelectionLimit',next_try=0
+                WHERE state='retrying' AND error='IncorrectSelection' AND
+                (SELECT count(*) FROM role_choices k WHERE k.cycle=role_receipts.cycle
+                 AND k.role=role_receipts.role AND k.correct=0)>=3""")
+            due=db.execute("""SELECT r.role,r.cycle,r.requested_model,r.attempts,r.error,c.seq,c.purpose,r.started,c.captured,r.next_try FROM role_receipts r
                 JOIN cohorts c USING(cycle) WHERE c.protocol=? AND state IN ('pending','retrying') AND next_try<=?""",
                 (VERSION,now)).fetchall()
-            first=min(due,key=lambda r:(r["role"] not in opportunity,r["purpose"]!="bootstrap",
-                      r["seq"],r["attempts"],r["role"]),default=None)
+            periodic=refresh_interval(directory) is not None
+            first=min(due,key=lambda r:_queue_order(r,opportunity,now,periodic),default=None)
             if not first:
                 return "idle"
             cycle,model=first["cycle"],first["requested_model"]
             # Retry only the mistaken analyst after a real choice. An empty model
             # envelope may be repaired for all affected roles in one weight load.
             isolate=first["error"]=="IncorrectSelection" or first["attempts"]>=3
-            capacity=1 if isolate else BATCH
+            typed=first["role"] in role_measurement.VALUES
+            capacity=1 if isolate or typed else BATCH
             rows=db.execute("""SELECT * FROM role_receipts WHERE cycle=? AND requested_model=?
-                AND state IN ('pending','retrying') AND next_try<=? ORDER BY attempts,role LIMIT ?""",
-                (cycle,model,now,capacity)).fetchall()
+                AND state IN ('pending','retrying') AND next_try<=? ORDER BY (role=?) DESC,attempts,role LIMIT ?""",
+                (cycle,model,now,first["role"],capacity)).fetchall()
+            if not typed:
+                rows=[r for r in rows if r["role"] not in role_measurement.VALUES]
             db.executemany("""UPDATE role_receipts SET state='running',started=?,attempts=attempts+1
                 WHERE cycle=? AND role=?""",[(now,cycle,row["role"]) for row in rows])
         try:
@@ -407,7 +512,10 @@ def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None)
                 exercises[row["role"]]=sample
                 packet={key:sample[key] for key in ("question","evidence","choices")}
                 packet.update(id=row["role"],role=assignment(row["role"])["name"])
-                names,instructions=skill_context(directory,row["role"])
+                if typed and role_measurement.applicable(row["role"],packet["choices"],packet["evidence"]):
+                    names,instructions=[],[]
+                else:
+                    names,instructions=skill_context(directory,row["role"])
                 if instructions:
                     packet["guidance"]=instructions
                 supplied[row["role"]]=names
@@ -418,7 +526,15 @@ def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None)
                         return bool(stopping and stopping()) or priority(directory,time.time())
                     except sqlite3.OperationalError:
                         return False
-                answers=generate(active,packets,model,yield_to=yield_to)
+                from agents import model_router_v2 as router
+                route=router.plan(db,active,packets,model,now,first["purpose"],
+                                  any(r["role"] in opportunity for r in active))
+                model=route["selected"]
+                key=router.cache_key(directory,route,packets)
+                answers=router.cached(key,now)
+                if answers is None:
+                    answers=generate(active,packets,model,yield_to=yield_to,route=route)
+                answers.performance["router_v2"]=route
             else:
                 answers=generate(active,packets,model)
             finished=time.time()
@@ -440,13 +556,15 @@ def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None)
                             conclusion=None
                     ok=conclusion is not None
                     db.execute("INSERT OR IGNORE INTO role_choices VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                               (cycle,role,now,VERSION,sample["question"] + ("\n" + performance["semantic_prompt"] if performance.get("selection_mode")=="queue-booleans-v1" else ""),encode(sample["choices"]),
+                               (cycle,role,now,VERSION,sample["question"] + ("\n" + performance["semantic_prompt"] if performance.get("selection_mode") in ("queue-booleans-v1",role_measurement.MODE) else ""),encode(sample["choices"]),
                                 model,selected,sample["expected"],int(ok),encode(supplied[role])))
+                    exhausted=not ok and db.execute("""SELECT count(*) FROM role_choices
+                        WHERE cycle=? AND role=? AND correct=0""",(cycle,role)).fetchone()[0]>=3
                     db.execute("""UPDATE role_receipts SET state=?,actual_model=?,summary=?,finished=?,
                         error=?,next_try=?,skills_supplied=?,check_version=?,model_choice=?,grounding=?,
                         grounding_reason=? WHERE cycle=? AND role=? AND state='running' AND started=?""",
-                        ("completed" if ok else "retrying",model,conclusion,finished if ok else None,
-                         None if ok else "IncorrectSelection",0 if ok else finished+min(300,10*row["attempts"]+10),
+                        ("completed" if ok else "rejected" if exhausted else "retrying",model,conclusion,finished if ok else None,
+                         None if ok else "IncorrectSelectionLimit" if exhausted else "IncorrectSelection",0 if ok or exhausted else finished+min(300,10*row["attempts"]+10),
                          encode(supplied[role]),VERSION,selected,"supported" if ok else "contradicted",
                          "Conclusión verificada con las métricas del ciclo." if ok else "La elección contradice la evidencia.",
                          cycle,role,now))
@@ -454,17 +572,21 @@ def step(directory, *, now=None, generate=infer, priority=urgent, stopping=None)
                 db.execute("INSERT INTO batch_attempts(cycle,model,roles,started,finished,state,detail,durations) VALUES(?,?,?,?,?,?,?,?)",
                            (cycle,model,encode([r["role"] for r in active]),now,finished,"received",
                             f"{passed}/{len(active)}",encode(getattr(answers,"performance",None))))
+            if generate is infer and passed==len(active):
+                router.remember(key,finished,answers,cycle)
             return "completed"
         except Exception as exc:
             busy=isinstance(exc,ComputeBusy)
-            delay=3 if busy else min(300,10*(2**min(5,first["attempts"])))
+            delay=(20 if periodic else 3) if busy else min(300,10*(2**min(5,first["attempts"])))
             with db:
                 db.execute("INSERT INTO batch_attempts(cycle,model,roles,started,finished,state,detail) VALUES(?,?,?,?,?,?,?)",
                            (cycle,model,encode([r["role"] for r in rows]),now,time.time(),
                             "yielded" if busy and time.time()-now>1 else "busy" if busy else "error",type(exc).__name__))
-                db.executemany("""UPDATE role_receipts SET state='retrying',error=?,next_try=?,
+                db.executemany("""UPDATE role_receipts SET
+                    state=CASE WHEN ?=0 AND attempts>=4 THEN 'rejected' ELSE 'retrying' END,
+                    error=?,next_try=CASE WHEN ?=0 AND attempts>=4 THEN 0 ELSE ? END,
                     attempts=attempts-? WHERE cycle=? AND role=? AND state='running' AND started=?""",
-                    [(type(exc).__name__,time.time()+delay,int(busy),cycle,row["role"],now) for row in rows])
+                    [(int(busy),type(exc).__name__,int(busy),time.time()+delay,int(busy),cycle,row["role"],now) for row in rows])
             if not busy:
                 LOG.warning("Advisory batch %s %s failed: %s",cycle,model,exc)
             return "busy" if busy else "retrying"
@@ -508,8 +630,16 @@ def worker(directory,stop):
 
 def _run(directory,stop):
     from agents.role_vectors import index_one
+    from agents import model_router_v2 as router
+    next_refresh=0
     while not stop.is_set():
         try:
+            if time.monotonic()>=next_refresh and not urgent(directory,time.time()):
+                next_refresh=time.monotonic()+60
+                try:
+                    router.maintain(directory)
+                except Exception:
+                    LOG.exception("Router telemetry deferred")
             result=step(directory,stopping=stop.is_set)
             if result in ("idle","completed") and not stop.is_set() and not urgent(directory,time.time()):
                 indexed=index_one(directory,yield_to=lambda:stop.is_set() or urgent(directory,time.time()))

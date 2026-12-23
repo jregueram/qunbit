@@ -150,12 +150,15 @@ def overlay(db, symbol, revision, as_of, report):
     if active["action"].startswith("rollback"):
         if active["route"] and as_of < active["expires_at"]:
             return dict(report, status="selected", winner=active["route"], model_lifecycle=info,
+                        reason_code="rollback_restored",
                         period_seconds=active["period_seconds"],expires_at=active["expires_at"],
                         reason="Deterioro confirmado; restaurado el método anterior con validación vigente.")
         return dict(report, status="abstain", winner=None, withhold=True, model_lifecycle=info,
+                    reason_code="deterioration",
                     reason="Deterioro confirmado. En espera de un nuevo estudio completo.")
     if active["expires_at"] > as_of:
         return dict(report,status="selected",winner=active["route"],model_lifecycle=info,
+                    reason_code="validated_winner",
                     reason="Método elegido en un estudio emparejado vigente.",
                     expires_at=active["expires_at"],period_seconds=active["period_seconds"])
     return dict(report, model_lifecycle=info)

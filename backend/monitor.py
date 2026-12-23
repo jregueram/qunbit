@@ -301,6 +301,13 @@ class Monitor:
             while not self.stop.is_set():
                 try:
                     if self.child is not None and self.child.poll() is not None:
+                        # Clean exit or Windows CTRL_C/CTRL_CLOSE: honor user closure.
+                        # A nonzero crash (including TerminateProcess exit 1) is recoverable.
+                        code = self.child.returncode
+                        if code == 0 or (sys.platform == "win32" and code is not None
+                                         and code & 0xFFFFFFFF == 0xC000013A):
+                            self.stop.set()
+                            break
                         previous = self.child
                         self.child = None
                         try:

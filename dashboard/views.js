@@ -1,11 +1,36 @@
 "use strict";
 const UI = (() => {
   const num = new Intl.NumberFormat("es-CH", { maximumFractionDigits: 2 });
-  const francs = new Intl.NumberFormat("es-CH", {
-    style: "currency",
-    currency: "CHF",
+  const dollars = new Intl.NumberFormat("es-ES", {
+    style: "currency", currency: "USD", currencyDisplay: "code",
     minimumFractionDigits: 2,
   });
+  let activeReference = null;
+  function setDisplayReference(state) {
+    if (!state) { activeReference = null; lastCapitalMark = null; return; }
+    const next = state.display_reference;
+    if (next?.primary === "USD") { activeReference = next; return; }
+    // Older HP builds still send the explicit observed-rate contract.
+    const ref=state.currency_reference, usd=ref?.values?.USD;
+    activeReference=usd?.available && Number.isFinite(usd.chf_per_unit) && usd.chf_per_unit>0
+      ? {primary:"USD",secondary:"USDT",values:ref.values,
+         legacy_unit_to_usd:1/usd.chf_per_unit,usdt_usd:ref.usdt_usd,
+         native_settlement:false} : null;
+  }
+  function legacyUSD(value) {
+    const rate=activeReference?.legacy_unit_to_usd;
+    return value!=null && Number.isFinite(Number(value)) &&
+      Number.isFinite(rate) && rate>0 ? Number(value)*rate : null;
+  }
+  const francs={format:value => {
+    const converted=legacyUSD(value);
+    return converted==null?"—":dollars.format(converted);
+  }};
+  const equivalent=(value,formatter=dollars)=>format(legacyUSD(value),formatter);
+  const displayAsset=asset=>asset==="CHF"?"Efectivo (equiv. USD)":asset;
+  const orderMoney=(o,field,formatter=dollars)=>["USD","USDT","EUR"].includes(o.currency)
+      ? (o[field]==null?"—":format(o[field],money)+" "+o.currency)
+      : equivalent(o[field+"_chf"],formatter);
   const dt = new Intl.DateTimeFormat("es-CH", {
     dateStyle: "short",
     timeStyle: "medium",
@@ -54,7 +79,7 @@ const UI = (() => {
     awaiting_qpu: "Esperando QPU físico para operar",
     qpu_required: "Esperando QPU físico para operar",
     weekly_regime_protection: "La asignación semanal limita las nuevas compras de este activo",
-    portfolio_exposure_limit: "Se alcanzaría el máximo de exposición fuera de CHF",
+    portfolio_exposure_limit: "Se alcanzaría el máximo de exposición de la cartera",
     session_loss_stop: "Compras suspendidas por la caída de la sesión UTC",
     session_loss_projected: "La compra rebasaría la caída permitida en la sesión UTC",
     confirmation: "La tendencia o el último precio aún no confirman la entrada",
@@ -111,12 +136,21 @@ const UI = (() => {
   const tone = (n) =>
     Number(n) < 0 ? "negative" : Number(n) > 0 ? "positive" : "";
   function assets(state) {
+    if(state.display_portfolio?.kind==="paper_display_usd_v1"){
+      const p=state.display_portfolio;
+      return table(["Activo","Unidades","Valor equivalente USD","Peso"],p.positions.map(
+        b=>[b.asset,b.quantity,format(b.value_usd,dollars),format(b.weight_pct)+" %"]),"Sin posiciones registradas.",[1,2,3]);
+    }
+    if(state.native_portfolio?.kind==="native_portfolio_v1"){
+      return table(["Mercado","Unidades","Divisa","Valor USD"],(state.native_portfolio.positions||[]).map(
+        p=>[p.market,p.quantity,p.currency,format(p.value_usd,money)]),"Sin posiciones registradas.",[1,3]);
+    }
     return table(
-      ["Activo", "Unidades", "Valor CHF", "Peso"],
+      ["Activo", "Unidades", "Valor equivalente USD", "Peso"],
       state.balances.map((b) => [
-        b.asset,
-        b.quantity,
-        format(b.value_chf),
+        displayAsset(b.asset),
+        b.asset==="CHF" ? equivalent(b.value_chf) : b.quantity,
+        equivalent(b.value_chf),
         format(b.weight_pct) + " %",
       ]),
       "Todavía no hay saldos registrados.",
@@ -144,7 +178,7 @@ const UI = (() => {
           " " +
           o.asset +
           " · " +
-          format(o.gross_chf, francs),
+          orderMoney(o,'gross'),
       );
       summary.append(node("span", timestamp(o.at), "source"));
       const detail = node("div", null, "order-detail");
@@ -162,16 +196,16 @@ const UI = (() => {
         ["Unidades ejecutadas", o.quantity],
         [
           "Precio comprador observado",
-          format(o.bid, precise) + " CHF · " + timestamp(o.bid_at),
+          equivalent(o.bid, precise) + " USD (equiv.) · " + timestamp(o.bid_at),
         ],
         [
           "Precio vendedor observado",
-          format(o.ask, precise) + " CHF · " + timestamp(o.ask_at),
+          equivalent(o.ask, precise) + " USD (equiv.) · " + timestamp(o.ask_at),
         ],
-        ["Precio de ejecución virtual", format(o.price_chf, precise) + " CHF"],
-        ["Comisión", format(o.fee_chf, precise) + " CHF"],
-        ["Coste del diferencial", format(o.spread_chf, precise) + " CHF"],
-        ["Deslizamiento", format(o.slippage_chf, precise) + " CHF"],
+        ["Precio de ejecución virtual", orderMoney(o,"price",precise)],
+        ["Comisión", orderMoney(o,"fee",precise)],
+        ["Coste del diferencial", orderMoney(o,"spread",precise)],
+        ["Deslizamiento", orderMoney(o,"slippage",precise)],
       ];
       if (o.origin !== "manual") {
         const job = o.quantum_job_id || o.quantum?.job_id;
@@ -249,7 +283,8 @@ const UI = (() => {
         !url.port &&
         !url.username &&
         !url.password &&
-        (bbc || ecb || ["federalreserve.gov", "newyorkfed.org", "snb.ch"].some(d => url.hostname === d || url.hostname.endsWith("." + d)))
+        (bbc || ecb || ["www.cnbc.com","www.marketwatch.com","blogs.nvidia.com"].includes(url.hostname)
+             || ["federalreserve.gov", "newyorkfed.org", "snb.ch"].some(d => url.hostname === d || url.hostname.endsWith("." + d)))
       )
         return url.href;
     } catch {}
@@ -272,6 +307,10 @@ const UI = (() => {
     const text = node("div", null, "story-text");
     const meta = node("div", null, "story-byline");
     if (story.source) meta.append(node("span", story.source, "story-source"));
+    if (Array.isArray(story.symbols34)) {
+      const symbols = [...new Set(story.symbols34.filter(newsSymbol))];
+      if (symbols.length) meta.append(node("strong", symbols.join(" · "), "story-symbols"));
+    }
     if (story.economic_topics?.length) meta.append(node("span", story.economic_topics[0], "source"));
     if (story.translation)
       meta.append(node("span", story.translation, "source"));
@@ -315,6 +354,74 @@ const UI = (() => {
     return card;
   }
 
+  const newsSymbol = (value) => typeof value === "string" && /^[A-Z0-9][A-Z0-9.-]{0,15}$/.test(value);
+  function newsOpportunities(report) {
+    if (report?.version !== "news34.1" || report.execution_authority !== false ||
+        !Array.isArray(report.items)) return null;
+    const panel = node("section", null, "section news-opportunities");
+    const title = "Noticias y posibles compras";
+    panel.setAttribute("aria-label", title);
+    panel.style.overflowWrap = "anywhere";
+    panel.style.marginBottom = "1rem";
+    const header = node("div", null, "news-feed");
+    const badge = node("strong", "En prueba · Sin órdenes");
+    Object.assign(badge.style, {color:"var(--fi-active)", background:"var(--fi-tint)",
+      borderRadius:"1rem", padding:".2rem .7rem"});
+    header.append(badge);
+    const checked = new Date(report.checked * 1000);
+    if (Number.isFinite(report.checked) && report.checked > 0 && Number.isFinite(checked.getTime()))
+      header.append(node("span", "Revisión · " + dt.format(checked), "source"));
+    panel.append(node("h2", title), header);
+    const items = report.items.filter(row => newsSymbol(row?.symbol));
+    if (!items.length) panel.append(node("p", "Sin activos en seguimiento en esta revisión.", "source"));
+    const label = (text) => typeof text === "string" && text.trim() ? text : "Sin datos";
+    const count = (n) => Number.isSafeInteger(n) && n >= 0 ? format(n) : "—";
+    for (const row of items) {
+      const detail = node("details");
+      detail.dataset.verdictDisclosure = "news34:" + row.symbol + ":" + row.event;
+      detail.style.borderTop = "1px solid var(--line)";
+      const summary = node("summary");
+      Object.assign(summary.style, {padding:".8rem 0", lineHeight:"1.6"});
+      const symbol = node("strong", row.symbol);
+      symbol.style.color = "var(--lime)";
+      summary.append(symbol, node("span", " · " + label(row.event) + " · "), node("strong", label(row.state)));
+      const reason = node("p", label(row.reason));
+      reason.style.marginBottom = ".75rem";
+      const facts = node("dl");
+      Object.assign(facts.style, {display:"grid", margin:"0 0 1rem", gap:".75rem",
+        gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,13rem),1fr))"});
+      const add = (term, value, highlight = false) => {
+        const field = node("div"), description = node("dd", value);
+        description.style.margin = "0";
+        if (highlight) {
+          Object.assign(field.style, {background:"var(--fi-tint)", padding:".65rem", borderRadius:".65rem"});
+          description.style.fontWeight = "650";
+        }
+        field.append(node("dt", term, "source"), description);
+        facts.append(field);
+      };
+      add("Sin la noticia", label(row.without), true);
+      add("Con la noticia", label(row.with_news), true);
+      add("Instrumento", label(row.kind));
+      add("Publicación", timestamp(row.published_at));
+      add("Medios distintos · titulares", count(row.independent) + " de " + count(row.sources));
+      add("Horizonte de estudio", label(row.horizon));
+      add("Observaciones", count(row.observations));
+        if (row.links?.length && Array.isArray(row.links))
+          add("Medios",row.links.map(x=>x?.source).filter(x=>typeof x==="string").join(" · ") || "Sin datos");
+      const dated = Number.isFinite(row.review_price) && row.review_price > 0 && timestamp(row.price_at) !== "—";
+      add("Precio de referencia", dated
+        ? format(row.review_price, precise) + " · " + timestamp(row.price_at) : row.private_reference ? "Referencia histórica privada" : "Sin precio fechado");
+      add("Mercado al revisar", row.market_open === true ? "Abierto" :
+        row.market_open === false ? "Cerrado" : "Sin confirmar");
+      add("Referencia de 100 USD", row.affordable === false ? "Importe fuera del presupuesto" :
+        row.affordable === true ? "Importe dentro del presupuesto" : "Sin confirmar");
+      detail.append(summary, reason, facts);
+      panel.append(detail);
+    }
+    return panel;
+  }
+
   function newsView(news) {
     const box = node("div", null, "news-desk");
     if (!news) {
@@ -344,6 +451,8 @@ const UI = (() => {
         line.append(node("span", "Recepción · " + timestamp(when), "source"));
       sources.append(line);
     }
+    const opportunities = newsOpportunities(news.opportunities34);
+    if (opportunities) box.append(opportunities);
     box.append(sources);
     const items = (news.items || []).filter((story) => story && story.title);
     if (items.length) {
@@ -362,7 +471,7 @@ const UI = (() => {
   }
   function hybridAllocations(state) {
     const markets = [
-      ...Object.entries(state.screen || {}).map(([asset, row]) => [asset + "/CHF · Kraken", row]),
+      ...Object.entries(state.screen || {}).map(([asset, row]) => [asset + " · serie anterior Kraken", row]),
       ...Object.entries(state.universe_strategy?.markets || {}).map(([market, row]) => [verdictMarket(market), row]),
     ].filter(([, row]) => row?.hybrid_allocation);
     if (!markets.length && !state.aggregate_risk?.autonomous_paper) return null;
@@ -390,7 +499,7 @@ const UI = (() => {
       if (evidence.method === "ridge_pqfm_cpu")
         add("Método", "Ridge y mapa cuántico proyectado en CPU");
       if (evidence.observation_count != null)
-        add("Serie de entrada", format(evidence.observation_count) + " cierres de 5 min en " + (evidence.quote_currency || "CHF"));
+        add("Serie de entrada", format(evidence.observation_count) + " cierres de 5 min en " + (evidence.quote_currency === "CHF" ? "moneda histórica" : evidence.quote_currency || "moneda histórica"));
       if (evidence.source_at) add("Último cierre", connectionTime(evidence.source_at));
       if (evidence.estimated_one_way_cost != null)
         add("Comisión y medio diferencial por operación", percentage(evidence.estimated_one_way_cost, 3));
@@ -541,7 +650,7 @@ const UI = (() => {
             "signal-tag",
           ),
           selected = state.screen?.[asset]?.selected;
-        title.append(node("small", " / CHF"));
+        title.append(node("small", " · serie anterior"));
         badge.dataset.side = signal || "";
         const detail = node("div", null, "signal-reason");
         detail.append(
@@ -631,13 +740,104 @@ const UI = (() => {
     if (journal.length) sec.append(verdictPanel(state, journal, false));
     return sec;
   }
-  function canvasPlot(type, data, onLime = false) {
+  function evaluationBreakdown(total, counts) {
+    const group = node("div", null, "capital-evaluations");
+    group.style.cssText = "margin:12px 0;padding-top:10px;border-top:1px solid #ffffff36;font-variant-numeric:tabular-nums";
+    group.append(node("strong", format(total) + (total === 1 ? " evaluación" : " evaluaciones") + " del motor"));
+    if (!total) return group;
+    // Each result belongs to one category. Never infer causes from the shape
+    // of the price line, or rescale an incomplete breakdown to 100 percent.
+    const categories = [
+      ["hold", "sin cambios", "#82dfce"],
+      ["cost", "costes, tamaño, riesgo o precio", "#ffcb70"],
+      ["data", "datos, noticias o espera del modelo", "#a9caff"],
+      ["other", "otros motivos", "#bdc9bf"],
+      ["orders", "ejecuciones simuladas", "#c4ff24"],
+    ];
+    const valid = counts && typeof counts === "object" && !Array.isArray(counts) &&
+      Object.entries(counts).every(([key, n]) =>
+        categories.some(([name]) => key === name) && Number.isSafeInteger(n) && n >= 0) &&
+      Object.values(counts).reduce((sum, n) => sum + n, 0) === total;
+    if (!valid) {
+      group.append(node("div", "Desglose no disponible para este intervalo."));
+      return group;
+    }
+    const list = node("ul");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", "Resultados y porcentaje de las evaluaciones del intervalo");
+    list.style.cssText = "display:grid;gap:9px;list-style:none;padding:0;margin:9px 0 6px";
+    const rows = categories.filter(([key]) => Object.prototype.hasOwnProperty.call(counts, key) && counts[key] > 0)
+      .sort(([a], [b]) => counts[b] - counts[a]);
+    for (const [key, label, color] of rows) {
+      const count = counts[key], share = count * 100 / total;
+      const percent = share < .01 ? "<0,01" : count < total && share > 99.99 ? ">99,99" : format(share);
+      const row = node("li");
+      row.style.cssText = "display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:3px 12px;align-items:baseline";
+      const caption = node("span", label + " ");
+      const quantity = node("strong", format(count));
+      quantity.style.marginInlineStart = ".25em";
+      caption.append(quantity);
+      const value = node("strong", percent + " %");
+      value.style.color = color;
+      const track = node("div");
+      track.setAttribute("aria-hidden", "true");
+      track.style.cssText = "grid-column:1/-1;height:6px;background:#ffffff26;border-radius:4px;overflow:hidden";
+      const bar = node("div");
+      bar.style.cssText = "height:100%;border-radius:inherit";
+      bar.style.backgroundColor = color;
+      bar.style.width = share + "%";
+      track.append(bar);
+      row.append(caption, value, track);
+      list.append(row);
+    }
+    group.append(list, node("div", "Cada barra muestra el porcentaje de evaluaciones del intervalo."));
+    return group;
+  }
+  function exposureLegend(e) {
+    const legend = node("div", null, "capital-exposure");
+    legend.style.cssText = "margin-top:8px;font-size:13px;line-height:1.5;overflow-wrap:anywhere";
+    const count = (n, word) => format(n) + " " + word + (n === 1 ? "" : "s");
+    const seconds = Math.round(e.invested_s);
+    const elapsed = [
+      seconds >= 3600 && Math.floor(seconds / 3600) + " h",
+      seconds >= 60 && Math.floor(seconds / 60) % 60 + " min",
+      e.invested_s > 0 && seconds === 0 ? "<1 s" : seconds % 60 + " s",
+    ].filter(Boolean).join(" ");
+    const summary = node("strong", count(e.buys, "compra") + " · " + count(e.sells, "venta"));
+    summary.style.cssText = "display:flex;flex-wrap:wrap;gap:0 16px;justify-content:space-between";
+    summary.append(node("span", format(e.flat_pct) + " % del tiempo sin posiciones"));
+    legend.append(summary);
+    const active = node("div");
+    if (e.spans.length) {
+      const marker = node("span", "Franjas ámbar · ");
+      marker.style.color = "#ffcb70";
+      active.append(marker);
+    }
+    active.append(elapsed + " con posiciones abiertas");
+    legend.append(active);
+    if (e.gaps > 0) legend.append(node("div", count(e.gaps, "hueco") + " de más de 60 s sin lecturas"));
+    if (Number.isSafeInteger(e.evaluations) && e.evaluations >= 0)
+      legend.append(evaluationBreakdown(e.evaluations, e.reasons));
+    return legend;
+  }
+  function canvasPlot(type, data, onLime = false, native = false, exposure = null) {
     const fig = node("figure", null, "chart");
+    if(type==="equity" || type==="allocation") {
+      const wasLegacy=type==="allocation" && data.some(r=>r.value_usd==null && r.value_chf!=null);
+      data=data.map(r=>({...r,asset:displayAsset(r.asset),
+        value_usd:r.value_usd!=null?Number(r.value_usd):type==="allocation"?legacyUSD(r.value_chf):null}))
+        .filter(r=>r.value_usd!=null && Number.isFinite(r.value_usd));
+      if(wasLegacy)fig.append(node("p","Distribución equivalente al cambio observado.","source"));
+    }
+    const exits = native ? data.map(row =>
+      row.exit_status === "l2_estimate" && row.exit_value_usd != null &&
+      Number.isFinite(Number(row.exit_value_usd)) ? Number(row.exit_value_usd) : null) : [];
+    const available = exits.filter(v => v !== null);
     if (onLime) {
       fig.classList.add("capital-plot");
       const key = node("div", null, "capital-plot-key");
       key.append(
-        node("strong", "Evolución observada"),
+        node("strong", native ? "Patrimonio al bid" : "Evolución observada"),
         node("span", format(data.length) + " lecturas"),
       );
       fig.append(key);
@@ -649,38 +849,59 @@ const UI = (() => {
     const canvas = node("canvas"),
       readout = node("figcaption", null, "chart-readout");
     const descriptions = {
-      equity: "Puntos de patrimonio en CHF",
-      allocation: "Distribución de la cartera en CHF",
+      equity: "Puntos de patrimonio en USD",
+      allocation: "Distribución de la cartera en USD",
       activity: "Barras de compras y ventas por activo",
     };
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", descriptions[type]);
     canvas.tabIndex = 0;
     fig.append(canvas, readout);
+    const times = type === "equity" ? data.map((entry) => Date.parse(entry.at)) : [];
+    const duration = times.at(-1) - times[0];
+    // Only overlay executions from the same observation window as the bid.
+    const activity = native && duration > 0 && exposure &&
+      [exposure.start, exposure.end, exposure.invested_s, exposure.flat_pct, exposure.buys, exposure.sells]
+        .every(v => Number.isFinite(v) && v >= 0) && exposure.flat_pct <= 100 &&
+      Math.abs(exposure.start * 1000 - times[0]) <= 1000 &&
+      Math.abs(exposure.end * 1000 - times.at(-1)) <= 1000 &&
+      Array.isArray(exposure.spans) && exposure.spans.every(span => Array.isArray(span) &&
+        span.length === 2 && span.every(Number.isFinite) && span[1] >= span[0]) ? exposure : null;
+    if (activity) fig.append(exposureLegend(activity));
     if (onLime) {
-      const observationValues = data.map((row) => Number(row.value_chf));
+      const observationValues = data.map((row) => Number(row.value_usd));
       const low = Math.min(...observationValues),
         high = Math.max(...observationValues);
+      if (native) {
+        const peak = observationValues.indexOf(high);
+        const net = exits[peak];
+        fig.append(node("span", "Pico al bid · " + timestamp(data[peak].at) +
+          (data[peak].time_source === "valuation" ? "" : " (fin del ciclo)") +
+          " · Salida neta " + (net === null ? "sin medir" : format(net, dollars)), "capital-range"));
+        fig.append(node("span", available.length
+          ? "Azul · Máximo neto estimado " + format(Math.max(...available), dollars) +
+            " en " + available.length + " de " + data.length + " lecturas"
+          : "Sin estimaciones de salida para este intervalo", "capital-range"));
+      }
       if (data.length > 1)
         fig.append(
           node(
             "span",
             low === high
               ? "Sin variación entre lecturas"
-              : "Mínimo " +
+              : (native ? "Mínimo al bid " : "Mínimo ") +
                   format(low, money) +
                   " · Máximo " +
                   format(high, money) +
-                  " CHF",
+                  " USD",
             "capital-range",
           ),
         );
     }
     let selected = type === "equity" ? data.length - 1 : 0,
       axisSpace = 62;
-    const times =
-      type === "equity" ? data.map((entry) => Date.parse(entry.at)) : [];
-    const duration = times.at(-1) - times[0];
+    const joinsBid = i => i > 0 && i < times.length &&
+      (!native || (times[i] > times[i - 1] && times[i] - times[i - 1] <= 60000));
     const fraction = (index) =>
       duration > 0
         ? (times[index] - times[0]) / duration
@@ -691,9 +912,11 @@ const UI = (() => {
       const r = data[selected];
       readout.textContent =
         type === "equity"
-          ? timestamp(r.at) + " · " + format(r.value_chf, francs)
+          ? timestamp(r.at) + (native && r.time_source !== "valuation" ? " (fin del ciclo)" : "") +
+            (native ? " · Bid " : " · ") + format(r.value_usd, dollars) +
+            (native ? " · Salida neta " + (exits[selected] === null ? "sin medir" : format(exits[selected], dollars)) : "")
           : type === "allocation"
-            ? r.asset + " · " + format(r.value_chf, francs)
+            ? r.asset + " · " + format(r.value_usd, dollars)
             : r.asset + " · " + r.buys + " compras · " + r.sells + " ventas";
     }
     function draw() {
@@ -710,7 +933,7 @@ const UI = (() => {
       c.font = "11px Plex, monospace";
       c.lineWidth = 1;
       if (type === "allocation") {
-        const total = data.reduce((a, r) => a + Number(r.value_chf), 0);
+        const total = data.reduce((a, r) => a + Number(r.value_usd), 0);
         if (total <= 0) {
           readout.textContent = "Sin saldo valorado.";
           return;
@@ -718,7 +941,7 @@ const UI = (() => {
         const r = Math.min(w, h) * 0.43;
         let angle = -Math.PI / 2;
         data.forEach((item, i) => {
-          const end = angle + (Math.PI * 2 * Number(item.value_chf)) / total;
+          const end = angle + (Math.PI * 2 * Number(item.value_usd)) / total;
           c.beginPath();
           c.arc(w / 2, h / 2, r, angle, end);
           c.arc(w / 2, h / 2, r * 0.6, end, angle, true);
@@ -733,11 +956,11 @@ const UI = (() => {
         c.fillText(format(total), w / 2, h / 2);
         c.font = "11px Plex, monospace";
         c.fillStyle = "#acbeb5";
-        c.fillText("CHF", w / 2, h / 2 + 18);
+        c.fillText("USD", w / 2, h / 2 + 18);
       } else if (type === "equity") {
-        const values = data.map((x) => Number(x.value_chf));
-        let lo = Math.min(...values),
-          hi = Math.max(...values);
+        const values = data.map((x) => Number(x.value_usd));
+        let lo = Math.min(...values, ...available),
+          hi = Math.max(...values, ...available);
         const pad =
           hi === lo ? Math.max(0.01, Math.abs(hi) * 0.0001) : (hi - lo) * 0.12;
         hi += pad;
@@ -756,6 +979,18 @@ const UI = (() => {
           bottom = 20;
         const x = (i) => left + (w - left - right) * fraction(i);
         const y = (v) => top + ((hi - v) / (hi - lo)) * (h - top - bottom);
+        if (activity) {
+          const at = seconds => left + (w - left - right) *
+            Math.max(0, Math.min(1, (seconds * 1000 - times[0]) / duration));
+          for (const [start, end] of activity.spans) {
+            const from = at(start), width = at(end) - from;
+            if (width <= 0) continue;
+            c.fillStyle = "rgba(255,203,112,.23)";
+            c.fillRect(from, top, width, h - top - bottom);
+            c.fillStyle = "#ffcb70";
+            c.fillRect(from, top - 5, width, 4);
+          }
+        }
         c.textAlign = "left";
         c.fillStyle = onLime ? "#d9e3ca" : "#acbeb5";
         c.strokeStyle = onLime ? "#486044" : "#425950";
@@ -773,27 +1008,55 @@ const UI = (() => {
         c.setLineDash([]);
         c.lineWidth = onLime ? 2.7 : 1.5;
         c.strokeStyle = colors[0];
-        c.beginPath();
-        values.forEach((v, i) =>
-          i ? c.lineTo(x(i), y(v)) : c.moveTo(x(i), y(v)),
-        );
-        c.stroke();
-        if (onLime && data.length > 1) {
-          c.lineTo(x(data.length - 1), h - bottom);
-          c.lineTo(x(0), h - bottom);
-          c.closePath();
+        if (onLime) {
           const shade = c.createLinearGradient(0, top, 0, h - bottom);
           shade.addColorStop(0, "rgba(196,255,36,.42)");
           shade.addColorStop(1, "rgba(196,255,36,.025)");
           c.fillStyle = shade;
-          c.fill();
+        }
+        // Close each contiguous area independently so its fill cannot bridge a gap.
+        for (let start = 0; start < values.length;) {
+          let end = start;
+          c.beginPath();
+          c.moveTo(x(start), y(values[start]));
+          while (joinsBid(end + 1)) {
+            end++;
+            c.lineTo(x(end), y(values[end]));
+          }
+          c.stroke();
+          if (onLime && end > start) {
+            c.lineTo(x(end), h - bottom);
+            c.lineTo(x(start), h - bottom);
+            c.closePath();
+            c.fill();
+          }
+          start = end + 1;
+        }
+        if (available.length) {
+          c.strokeStyle = c.fillStyle = "#69d7ff";
+          c.lineWidth = 2;
+          c.beginPath();
+          const joins = i => joinsBid(i) && exits[i] !== null && exits[i - 1] !== null;
+          exits.forEach((v, i) => {
+            if (v === null) return;
+            if (joins(i)) c.lineTo(x(i), y(v));
+            else c.moveTo(x(i), y(v));
+          });
+          c.stroke();
+          exits.forEach((v, i) => {
+            if (v === null || (i !== selected && (joins(i) || (i+1 < exits.length && joins(i+1))))) return;
+            c.beginPath();
+            c.arc(x(i), y(v), i === selected ? 4 : 2, 0, Math.PI * 2);
+            c.fill();
+          });
         }
         values.forEach((v, i) => {
-          if (onLime && i !== selected) return;
+          const isolated = native && !joinsBid(i) && !joinsBid(i + 1);
+          if (onLime && i !== selected && !isolated) return;
           if (
             values.length > 90 &&
             i % Math.ceil(values.length / 90) !== 0 &&
-            i !== selected
+            i !== selected && !isolated
           )
             return;
           c.beginPath();
@@ -856,10 +1119,10 @@ const UI = (() => {
             Math.PI / 2 +
             2 * Math.PI) %
           (Math.PI * 2);
-        const total = data.reduce((a, r) => a + Number(r.value_chf), 0);
+        const total = data.reduce((a, r) => a + Number(r.value_usd), 0);
         let sum = 0;
         const ix = data.findIndex((r) => {
-          sum += Number(r.value_chf);
+          sum += Number(r.value_usd);
           return angle / (2 * Math.PI) <= sum / total;
         });
         if (ix >= 0) choose(ix);
@@ -1015,58 +1278,453 @@ const UI = (() => {
     }
     return card;
   }
+  let lastCapitalMark;
+  function nativeFees(portfolio) {
+    const fees = portfolio.fees_by_currency;
+    if (!fees || ["USD", "USDT"].some(ccy => fees[ccy] == null || !Number.isFinite(Number(fees[ccy]))))
+      return "Pendiente de lectura";
+    return ["USD", "USDT", "EUR"].filter(ccy=>fees[ccy]!=null).map(ccy => format(fees[ccy], money) + " " + ccy).join(" / ");
+  }
+  function cashExplanation(p) {
+    if (!p.valuation_fresh || !Array.isArray(p.positions) || p.positions.length) return "";
+    const currencies = ["EUR","USDT"].filter(ccy =>
+      p.balances?.some(b => b.currency === ccy && Number(b.amount) > 0));
+    if (!currencies.length) return "";
+    if(p.campaign?.scope==="member_reference")return "El saldo en "+currencies.join(" y ")+
+      " se valora al bid. La conversión final a USD sigue pendiente.";
+    return "Sin posiciones abiertas. El saldo en USD varía con la cotización de " +
+      currencies.join(" y ") + ". La línea azul descuenta los costes estimados de convertir ese efectivo a USD.";
+  }
+  function cycleNote(cycle) {
+    if (!Array.isArray(cycle?.results) || !cycle.results.length ||
+        !Number.isFinite(cycle.finished_at)) return "";
+    const rows=cycle.results, zero=rows.filter(r=>r.forecast?.target_fraction===0).length;
+    const fills=rows.filter(r=>r.status==="native_rehearsal_fill").length;
+    return "Ciclo de las "+timestamp(new Date(cycle.finished_at*1000).toISOString())+
+      " · "+rows.length+" evaluaciones · "+zero+" con objetivo del 0 % · "+fills+" ejecuciones paper";
+  }
+  function matchingCampaign(p,stats) {
+    // Older clients receive state and stats separately. Never join unbound snapshots.
+    return !!p.epoch_sha256 && p.epoch_sha256===stats?.epoch_sha256;
+  }
+  const nativeLabels={
+    ...reasons, native_hold:"Se mantiene la asignación", allocation_unchanged:"Asignación sin cambio",
+    adjustment_below_exchange_minimum:"Ajuste inferior al lote mínimo",
+    partial_exit_would_leave_dust:"La salida parcial dejaría un resto invendible",
+    profit_protection_not_confirmed:"Protección de beneficio pendiente de confirmación",
+    entry_exit_depth:"Liquidez insuficiente para cerrar el lote",entry_min_lot:"Entrada inferior al lote mínimo",
+    entry_min_notional:"Entrada inferior al importe mínimo",entry_forecast_below_net_cost:"Previsión inferior a costes",
+    entry_thin_bid:"El mejor comprador no cubre el lote disponible para vender",
+    entry_stressed_cost:"La previsión no cubre el doble de los costes de ida y vuelta",
+    entry_noise_stop:"La volatilidad previa alcanza el margen hasta el límite de pérdida",
+    entry_guard_unverified:"Faltan datos verificables de costes, volatilidad o profundidad",
+    entry_direction_not_confirmed:"Dirección sin confirmar",entry_price_deterioration:"Precio deteriorado desde el cierre",
+    entry_quote_or_risk:"Cotización o riesgo inadmisible",entry_no_direction_agreement:"Sin confirmación direccional",
+    profit_protection_no_verified_net_profit_or_depth:"Beneficio neto o profundidad sin verificar",
+    exit_cost_exceeds_expected_avoidance:"La salida cuesta más que la pérdida prevista",
+    full_exit_depth_or_lot:"El lote completo no se puede cerrar al precio actual",
+    native_forecast_wait:"Predicción pendiente",native_forecast_missing:"Falta la previsión",
+    native_forecast_cost_veto:"Ventaja prevista inferior al coste", native_rehearsal_fill:"Operación paper ejecutada",
+    native_catalog_stale:"Catálogo caducado",native_market_unavailable:"Mercado sin datos vigentes",
+    native_bars_stale:"Velas fuera de plazo",native_signal_expired:"Señal caducada",
+    native_depth_or_risk_veto:"Liquidez o riesgo insuficientes",native_loss_limit:"Límite de pérdida",
+    native_no_feasible_order:"Sin orden viable",native_news_veto:"Noticias sin actualizar",
+    native_halted:"Motor en pausa", native_no_capital:"Sin capital disponible",
+    native_trade_activity_veto:"Actividad de mercado insuficiente",native_catalog_unavailable:"Catálogo inaccesible",
+    native_depth_consumed_or_insufficient_l2:"Profundidad insuficiente o ya consumida",
+    native_mark_missing:"Falta precio del activo",native_risk_depth_missing:"Faltan niveles del libro para valorar la salida",
+    native_residual_below_minimum:"El resto de posición no alcanza el mínimo de salida",
+    entry_venue_cash_below_minimum:"Efectivo en la plaza inferior al mínimo",
+    entry_model_size_below_minimum:"Tamaño propuesto por debajo del mínimo",
+    asset_budget_143:"Límite agregado por activo",asset_target_met_across_venues:"Objetivo alcanzado entre plazas",
+    entry_currency_restricted:"Moneda no admitida para nuevas compras",entry_bar_predates_sale:"Vela anterior al último cierre",
+    prospective_entry_filter:"Entrada descartada por el filtro prospectivo",
+    native_cycle_failed:"No se completó el ciclo",incomplete_inventory_valuation:"Inventario sin valoración completa",
+    native_exit_only_hold:"Solo se permiten salidas",native_position_checked:"Posición revisada",
+    not_sampled:"Sin medición de salida",native_exit_reference_unavailable:"Falta referencia para la salida",
+    not_checked:"Pendiente de comprobar",allocated:"Reparto aplicado",not_requested:"Reparto no solicitado",
+    usd_on_demand:"Conversión al operar",waiting_verified_conversion:"Pendiente de conversión verificada",
+    invalid_policy:"Política de reparto no válida",blocked_existing_trades:"Bloqueado por operaciones anteriores"
+  };
+  function nativeReason(row) {
+    const label=key=>Object.prototype.hasOwnProperty.call(nativeLabels,key)?nativeLabels[key]:null;
+    return label(row.reason)||label(row.status)||"Motivo sin clasificar";
+  }
+  function decisionSummary(state,p) {
+    const cycle=state.native_cycle_report||{};
+    if(cycle.epoch_sha256 && cycle.epoch_sha256!==p.epoch_sha256)return null;
+    const rows=Array.isArray(cycle.results)?cycle.results:[];
+    const block=node("div",null,"source");
+    const at=Date.parse(p.asof)/1000;
+    const elapsed=at-cycle.finished_at;
+    const note=cycleNote(cycle);
+    if(note)block.append(node("p",note+(Number.isFinite(elapsed)&&elapsed>=0?
+      " · Hace "+format(Math.floor(elapsed))+" s al consultar":" · Hora del ciclo sin validar")));
+    if(state.halted)block.append(node("p","Motor en pausa."));
+    if(!rows.length){
+      const issue=cycle.reason||(cycle.error||state.last_error||"").split(":").at(-1);
+      if(issue)block.append(node("p",nativeReason({reason:issue})));
+      else if(state.native_status==="running")block.append(node("p","Ciclo en curso. Evaluaciones aún sin cerrar."));
+      return block;
+    }
+    const counts=new Map();
+    let experimental=0;
+    for(const row of rows){
+      if(row.forecast?.selection_basis==="paper_incumbent_unvalidated")experimental++;
+      if(row.status==="native_rehearsal_fill")continue;
+      const label=nativeReason(row);
+      counts.set(label,(counts.get(label)||0)+1);
+    }
+    if(experimental)block.append(node("p","Modelo experimental sin ganador validado · "+format(experimental)+" evaluaciones."));
+    if(counts.size)block.append(node("p","Sin ejecución en estas evaluaciones · "+
+      [...counts].map(([k,v])=>k+" ("+v+")").join(" · ")));
+    const details=node("details");
+    details.append(node("summary","Mercados, umbrales y modelos del ciclo"),table(
+      ["Mercado","Motivo","Modelo","Mínimo de la plaza","Objetivo"],rows.map(row=>{
+        const sizing=row.screen?.sizing;
+        const minimum=sizing?.minimum_quote??row.min_notional;
+        const fraction=row.screen?.allocation_trace?.effective_target??row.forecast?.target_fraction;
+        const basis=row.forecast?.selection_basis;
+        const validation=basis==="paper_incumbent_unvalidated"?"Experimental":
+          basis==="rollback_withheld"?"Retirado": ["paired_forward","paired_forward_learning"].includes(basis)?
+          "Selección prospectiva":"Sin validación indicada";
+        return [row.market||"—",nativeReason(row),validation,
+          minimum==null?"—":format(minimum,precise)+" "+(sizing?.currency||"en moneda cotizada"),
+          fraction==null?"—":format(100*fraction)+" %"];
+      })));
+    block.append(details);
+    return block;
+  }
+  function nativeCapitalSheet(p,stats) {
+    const intro=node("section",null,"portfolio-card capital-sheet");
+    const amount=v=>v==null?"No disponible":format(v,money)+" USD";
+    const campaign=p.campaign, history=stats?.campaign_history;
+    const member=campaign?.scope==="member_reference";
+    const current=p.valuation_fresh===true && p.equity_usd!=null && p.cash_usd_mark!=null && p.positions_usd_mark!=null;
+    if (member || !p.epoch_sha256 || lastCapitalMark?.epoch !== p.epoch_sha256) lastCapitalMark=null;
+    const mark=current ? {total:Number(p.equity_usd),cash:Number(p.cash_usd_mark),
+      positions:Number(p.positions_usd_mark),at:p.asof,epoch:p.epoch_sha256} : null;
+    if(mark && p.epoch_sha256 && !member) lastCapitalMark=mark;
+    const shown=mark || lastCapitalMark;
+    const label=member?"Mi cartera paper":campaign?.scope==="owner_reference"?
+      "Cartera paper de referencia":p.mode==="rehearsal"?"Ensayo aislado":"Cartera paper";
+    intro.append(node("p",label+(campaign?.opened_at?" · Inicio "+timestamp(campaign.opened_at):"")+
+        (p.epoch_sha256?" · Campaña "+p.epoch_sha256.slice(0,10):""),"source"),
+      node("h2",shown&&!current?"Último patrimonio al bid":"Patrimonio al bid","capital-title"),
+      node("div",shown ? amount(shown.total) : "Pendiente de valoración","portfolio-value"));
+    if(shown && shown.total>0){
+      const cashPct=Math.max(0,Math.min(100,Math.round(1000*shown.cash/shown.total)/10));
+      for(const [label,pct] of [["Efectivo",cashPct],["Posiciones abiertas",100-cashPct]]){
+        const row=node("div",null,"balance-share");
+        const bar=document.createElement("progress");
+        bar.max=100; bar.value=pct; bar.setAttribute("aria-label",label);
+        row.append(node("small",label+" · "+pct.toLocaleString("es",{maximumFractionDigits:1})+" %"),bar);
+        intro.append(row);
+      }
+    }
+    if(shown && !current) intro.append(node("small","Última valoración completa · "+timestamp(shown.at),"source"));
+    const values=node("div",null,"metrics");
+    values.append(metric("Apertura de campaña",amount(p.opening_equity_usd)),
+      metric("Variación al bid",amount(current?p.pnl_since_cutover_usd:null)),
+      metric("Efectivo valorado",amount(p.cash_usd_mark)),
+      metric("Posiciones al bid",amount(p.positions_usd_mark)));
+    if(campaign){
+      values.append(metric("Exposición al bid",current&&campaign.exposure_pct!=null?format(campaign.exposure_pct)+" %":"Sin valoración"),
+        metric("Gasto de conversión",amount(campaign.conversion_cost_usd)),
+        metric("Comisiones de conversión incluidas",amount(campaign.conversion_fees_usd)),
+        metric("Resultado neto en efectivo USD",current&&campaign.settled_pnl_usd!=null?
+          amount(campaign.settled_pnl_usd):"Pendiente de liquidación"),
+        metric("Máxima caída observada al bid",history?.max_bid_drawdown_pct==null?
+          "Sin lecturas":format(history.max_bid_drawdown_pct)+" %"));
+      if(current&&campaign.liquidation_pnl_estimate_usd!=null&&campaign.settled_pnl_usd==null)
+        values.append(metric("Resultado estimado al liquidar",amount(campaign.liquidation_pnl_estimate_usd)));
+    }
+    if(p.realized_by_currency){
+      const closed=Object.entries(p.realized_by_currency).map(([ccy,value])=>format(Number(value),money)+" "+ccy).join(" / ");
+      values.append(metric("Resultado realizado tras comisiones",closed));
+      if(p.positions?.length)values.append(metric("Resultado abierto estimado",amount(p.open_liquidation_profit_usd)));
+    }
+    intro.append(values);
+    if(campaign){
+      intro.append(node("p","El gasto de conversión ya figura en el saldo. Incluye comisiones, deslizamiento y redondeo frente al precio comprador o vendedor observado. El neto en efectivo se muestra al cerrar toda la cartera en USD.","source"));
+      if(history)intro.append(node("p","Caída calculada con "+format(history.observations)+" observaciones"+
+        (history.completed_cycles!=null?" · Valoración en "+format(history.valued_cycles)+" de "+format(history.completed_cycles)+" ciclos cerrados":"")+
+        " · Corte "+timestamp(history.asof),"source"));
+      if(campaign.confirmed_loss_pct!=null)intro.append(node("p","Pérdida por posición · "+
+        format(campaign.confirmed_loss_pct)+" % con confirmación. Los umbrales no garantizan precio de salida.","source"));
+      if(!p.realized_by_currency)intro.append(node("p","Resultado realizado sin desglose verificable para esta campaña.","source"));
+    }
+    if(p.intraday_target_usd!=null)intro.append(node("p",
+      "Objetivo por posición · "+amount(p.intraday_target_usd)+" netos. Se comprueba la venta completa con profundidad y comisiones.","source"));
+    if(p.closed_trades?.length){
+      const closed=node("details");
+      closed.append(node("summary","Últimos cierres · tras comisiones"),
+        table(["Cierre","Mercado","Resultado neto"],p.closed_trades.map(r=>[
+          timestamp(r.at),r.market,(Number(r.net)>0?"+":"")+format(Number(r.net),money)+" "+r.currency]),"",[2]));
+      intro.append(closed);
+    }
+    if(p.positions?.length)intro.append(table(["Posición","Neto de venta","Pico del lote","Medido"],
+      p.positions.map(row=>[row.market,amount(row.liquidation_profit_usd),amount(row.peak_exit_profit_usd),row.liquidation_asof?timestamp(row.liquidation_asof):"Pendiente"]), "",[1]));
+    intro.append(table(["Plaza","Divisa","Saldo"],(p.balances||[]).map(b=>[b.venue,b.currency,format(b.amount,precise)]),
+      "Sin efectivo registrado.",[2]));
+    if(p.euro_conversion){
+      const r=p.euro_conversion;
+      intro.append(node("p","Cambio inicial a euros · "+format(r.eur,precise)+" EUR por "+amount(r.debit_usd)
+        +" · Comisión incluida de "+amount(r.fee_usd)+" · "+timestamp(typeof r.at==="number" ? new Date(r.at*1000).toISOString() : r.at),"source"));
+    }
+    if(p.eur_usd)intro.append(node("p","EUR/USD · "+format(p.eur_usd.bid,precise)+" / "+format(p.eur_usd.ask,precise)
+      +" · "+timestamp(p.eur_usd.at),"source"));
+    const cashNote=cashExplanation(p);
+    if(cashNote)intro.append(node("p",cashNote,"source"));
+    if(p.usdt_usd)intro.append(node("p","USDT/USD: "+format(p.usdt_usd.bid,precise)+" / "+format(p.usdt_usd.ask,precise)
+      +" - "+timestamp(p.usdt_usd.at),"source"));
+    if(!p.valuation_fresh){
+      intro.append(node("p","Patrimonio total pendiente de cotizaciones vigentes.","source"));
+      if(p.known_subtotal_usd!=null)intro.append(metric("Subtotal de posiciones y efectivo valorables",amount(p.known_subtotal_usd)));
+      if(p.unpriced_markets?.length)intro.append(node("p","Posiciones conservadas sin precio: "+p.unpriced_markets.join(", "),"source"));
+    }
+    if(p.exit_status && !["not_sampled","l2_estimate"].includes(p.exit_status))
+      intro.append(node("p","Salida sin estimación · "+nativeReason({status:p.exit_status}),"source"));
+    intro.append(node("p",member?"El bid usa el mejor precio comprador. La cartera manual no estima una salida por niveles.":
+      "El bid usa el mejor precio comprador. La salida neta estima vender por niveles y convertir a USD con costes. Los huecos indican que falta una estimación.","source"));
+    return intro;
+  }
+  function capitalSheet(state, stats) {
+    setDisplayReference(state);
+    if(state.native_portfolio?.kind==="native_portfolio_v1"){
+      const p=state.native_portfolio, paired=matchingCampaign(p,stats);
+      const panel=nativeCapitalSheet(p,paired?stats:null);
+      if(p.campaign?.scope!=="member_reference"){
+        if(state.native_venue_allocation)panel.append(node("p","Reparto de efectivo · "+
+          nativeReason(state.native_venue_allocation)+(p.virtual_allocation_fee_usd!=null?
+            " · Comisión incluida "+format(p.virtual_allocation_fee_usd,money)+" USD":""),"source"));
+        const quotes=Object.values(state.native_quote_sources||{});
+        const ages=quotes.map(q=>Date.parse(p.asof)/1000-q?.source_at)
+          .filter((age,i)=>Number.isFinite(quotes[i]?.source_at)&&Number.isFinite(age)&&age>=0);
+        if(quotes.length)panel.append(node("p","Libros con fecha válida · "+ages.length+" de "+quotes.length+
+          (ages.length?" · Mayor antigüedad "+format(Math.ceil(Math.max(...ages)))+" s al consultar":""),"source"));
+        const note=decisionSummary(state,p);
+        if(note)panel.append(note);
+      }
+      if(paired)panel.append(canvasPlot("equity",stats.equity||[],true,true,stats.exposure));
+      else panel.append(node("p","Gráfico pendiente de lecturas de la misma campaña.","source"));
+      return panel;}
+    const ref=activeReference, usd=ref?.values?.USD, usdt=ref?.values?.USDT;
+    const show=(v,c="USD")=>v==null?"No disponible":format(v,money)+" "+c;
+    const intro=node("section",null,"portfolio-card capital-sheet");
+    intro.append(node("h2","Patrimonio", "capital-title"));
+    const balance=node("div",null,"capital-balance");
+    const amount=node("div",format(usd?.available?usd.equity:null,money),"portfolio-value");
+    amount.append(node("small","USD"));
+    const result=node("div",null,"capital-net "+tone(usd?.pnl));
+    result.append(node("small","Resultado neto · equivalente actual"),
+        node("strong",show(usd?.available?usd.pnl:null)));
+    if(usd?.capital>0 && Number.isFinite(usd.pnl))
+      result.append(node("span",percentage(usd.pnl/usd.capital,3)+" del capital"));
+    balance.append(amount,result);intro.append(balance);
+    const values=node("div",null,"metrics");
+    values.append(metric("Patrimonio · USDT",show(usdt?.available?usdt.equity:null,"USDT")),
+      metric("Capital · USD",show(usd?.available?usd.capital:null)),
+      metric("Efectivo · USD",show(usd?.available?usd.cash:null)),
+      metric("Posiciones · USD",show(usd?.available?usd.positions:null)),
+      metric("Comisiones · USD",show(usd?.available?usd.fees:null)));
+    intro.append(values);
+    if(ref?.usdt_usd?.usd_per_usdt!=null)
+      intro.append(node("p","1 USDT = "+format(ref.usdt_usd.usd_per_usdt,precise)+" USD · "+timestamp(ref.usdt_usd.at),"source"));
+    if(!usd?.available)intro.append(node("p","Sin tipo de cambio vigente: importes no disponibles.","source"));
+    intro.append(node("p","Equivalencias al tipo de cambio observado "+timestamp(usd?.rate_at)+". La liquidación nativa del libro aún no está activada.","source"));
+    intro.append(canvasPlot("equity",stats.equity_usd||[],true));
+    return intro;
+  }
+  function securitiesResearchPanel(state) {
+    const data=state.securities_research;
+    const panel=section("Acciones, ETF y fondos indexados");
+    if(!data){panel.append(node("p","Esperando estado de las fuentes.","source"));return panel;}
+    panel.append(node("p","Investigación separada del saldo USD/USDT. Las referencias diferidas no autorizan compras ni ventas.","source"));
+    const labels={credentials_required:"Faltan credenciales paper",credentials_present_not_verified:"Credenciales pendientes de verificación",delayed_research_only:"Investigación con precios diferidos",nav_and_subscription_rules_required:"Faltan valor liquidativo y reglas de suscripción"};
+    Object.assign(labels,{paper_authenticated:"Cuenta paper autenticada",paper_data_ready:"Datos IEX verificados",paper_market_closed:"Cuenta paper verificada · bolsa cerrada",paper_account_restricted:"Cuenta paper restringida",paper_account_unavailable:"Cuenta paper no disponible",paper_data_unavailable:"Sin cotizaciones vigentes",authentication_failed:"Autenticación rechazada",data_permission_denied:"Permiso de datos no disponible",rate_limited:"Límite de consultas",provider_unavailable:"Proveedor no disponible",verification_stale:"Verificación caducada"});
+    for(const route of data.routes||[])panel.append(node("p",route.region+" · "+route.type+" · "+route.provider+" · "+(labels[route.state]||route.state)));
+    const alpaca=data.alpaca;
+    if(alpaca){
+      panel.append(node("h3","Alpaca Paper · EEUU"));
+      panel.append(node("p",(labels[alpaca.state]||alpaca.state)+" · IEX · plan gratuito","source"));
+      panel.append(table(["Verificación","Resultado"],[
+        ["Cuenta paper",alpaca.authenticated?"Autenticada":"No verificada"],
+        ["Sesión regular",alpaca.market_open===null?"Sin verificar":alpaca.market_open?"Abierta":"Cerrada"],
+        ["Símbolos observados",format(alpaca.symbols_observed||0)+" / "+format(alpaca.symbols_configured||0)],
+        ["Cotizaciones vigentes",format(alpaca.fresh_symbols||0)],
+        ["Activos fraccionables comprobados",format(alpaca.fractionable_symbols||0)],
+        ["Órdenes","No habilitadas; capital externo separado"]
+      ],""));
+      if(alpaca.checked_at)panel.append(node("p","Última verificación: "+timestamp(new Date(alpaca.checked_at*1000).toISOString()),"source"));
+      if(alpaca.research?.length)panel.append(table(["Horizonte","Predicciones","Resultados maduros"],alpaca.research.map(r=>[
+        r.minutes+" min",format(r.predictions),format(r.matured)
+      ]),"Sin etiquetas observadas."));
+    }
+    for(const row of data.observed_instruments||[])panel.append(node("p",row.source+" · "+row.kind+" · "+row.currency+" · "+format(row.instruments)+" instrumentos / "+format(row.bars)+" observaciones"));
+    if(data.forecasts!==undefined)panel.append(node("p","Pronósticos registrados: "+format(data.forecasts)+" · evaluados: "+format(data.matured||0)));
+    if(state.native_lot_repair)panel.append(node("p","Reparación mínima TEL: "+state.native_lot_repair.status+(state.native_lot_repair.reason?" · "+state.native_lot_repair.reason:""),"source"));
+    return panel;
+  }
+  function intradayPanel(data) {
+    const panel=section("Estrategias intradía · Paper");
+    const names={all:"Comprar cada descarte",momentum:"Momentum",reversion:"Reversión a la media",
+      breakout:"Ruptura de volatilidad",pullback:"Retroceso en tendencia",pressure:"Presión compradora"};
+    const time=t=>dt.format(new Date(t*1000));
+    panel.append(node("p","Simulaciones de descartes con reservas internas de Qunbit. Salida a 5 min con profundidad y costes. Sin órdenes en la cartera.","source"));
+    const skipped=Object.values(data.skipped).reduce((a,b)=>a+b,0);
+    panel.append(node("p",time(data.since)+" – "+time(data.as_of)+" · "+format(data.samples)+
+      " casos · "+format(data.duplicates)+" repeticiones · "+format(skipped)+" excluidos","source"));
+    const lots=data.market_study;
+    if(lots && Array.isArray(lots.rows)){
+      const detail=node("details");
+      detail.dataset.verdictDisclosure="broker-lots";
+      detail.append(node("summary","Forex y acciones · Coste por lote"));
+      detail.append(node("p","Ensayos con capital simulado independiente. Dukascopy utiliza 1.000 unidades de la divisa base. Alpaca utiliza una acción o participación y cotizaciones IEX. El saldo disponible puede ser insuficiente para estos lotes.","source"));
+      detail.append(node("p","Neto estimado con tarifas de referencia, diferencial observado y deslizamiento del 0,05 % por lado. La columna de estrés aplica las reservas de Qunbit al mismo lote. Los casos sin salida válida se cuentan aparte.","source"));
+      const label={all:"Referencia",channel:"Ruptura",recover:"Recuperación",resume:"Continuación",turn:"Giro"};
+      const pct=v=>v==null?"—":format(v/100,money)+" %";
+      for(const [venue,title] of [["dukascopy","Forex · Dukascopy"],["alpaca_iex","Acciones y ETF · Alpaca"]]){
+        const rows=lots.rows.filter(r=>r.venue===venue);
+        detail.append(node("h3",title),table(["Min","Regla","Positivas","Neto medio","Estrés","Pendientes","Sin salida"],
+          rows.map(r=>[format(r.minutes),label[r.rule]||r.rule,r.n?format(r.wins)+"/"+format(r.n):"—",
+            pct(r.net),pct(r.stress),format(r.pending),format(r.missing)]),
+          "Sin observaciones recientes con profundidad suficiente.",[0,2,3,4,5,6]));
+      }
+      panel.append(detail);
+    }
+    const study=data.cost_study;
+    if(study && Array.isArray(study.rows)){
+      const detail=node("details");
+      detail.dataset.verdictDisclosure="intraday-costs";
+      const counts=study.counts||{};
+      detail.append(node("summary","Comparar importes y plazos · "+format(counts.paired||0)+" casos comparables"));
+      detail.append(node("p","Prueba de estrés interna con 10, 50 o 100 unidades de la divisa del mercado. A 5 min se toma un caso por activo y vela. A 15, 30 y 60 min se sigue una muestra por tipo de señal. Se exige volumen suficiente al mejor precio.","source"));
+      detail.append(node("p",format(counts.cases||0)+" casos · "+format(counts.pending||0)+" pendientes · "+format(counts.missing||0)+" sin cotización válida","source"));
+      const pct=v=>v==null?"—":format(v/100,money)+" %";
+      const rate=(w,n)=>n?format(w)+"/"+format(n):"—";
+      detail.append(node("p","La media comparable incluye solo salidas posibles para los tres importes. Se contrasta comprar con dos previsiones alcistas o buscar un rebote tras dos bajistas. Cada grupo muestra ganancias sobre salidas medidas y rentabilidad media neta. Los casos se pueden solapar.","source"));
+      detail.append(table(["Min","Tope","Comparables","Media comparable","Alcistas","Media","Rebote","Media","Sin volumen o mínimo"],
+        study.rows.map(r=>[format(r.minutes),format(r.budget),format(r.pairs),pct(r.control_bps),
+          rate(r.wins,r.measured),pct(r.mean_bps),rate(r.rebound_wins,r.opposite),pct(r.rebound_bps),format(r.thin)]),
+        "Esperando salidas con precio y volumen.",[0,1,2,3,4,5,6,7,8]));
+      panel.append(detail);
+    }
+    if(!data.rows.length){
+      panel.append(empty("A la espera del primer descarte con datos suficientes."));
+      return panel;
+    }
+    const venues=new Map();
+    for(const row of data.rows){
+      const key=row.venue+" · "+row.currency;
+      if(!venues.has(key))venues.set(key,[]);
+      venues.get(key).push(row);
+    }
+    const block=node("details");
+    block.dataset.verdictDisclosure="intraday-comparison";
+    block.append(node("summary","Comparar por mercado y divisa"));
+    block.append(node("p","Una muestra por activo y vela. Cada fila usa su propia selección. El porcentaje medio se calcula sobre el coste de cada compra medida. Esperar equivale al 0 %. Las señales pueden coincidir.","source"));
+    for(const [key,rows] of venues){
+      block.append(node("h3",key),table(["Regla","Señales","Medidas","En positivo","Media neta","Pendientes","Sin salida"],
+        rows.map(r=>[names[r.arm],format(r.signals),format(r.measured),format(r.wins),
+          r.mean_bps==null?"—":format(r.mean_bps/100,money)+" %",format(r.pending),format(r.missing)]),
+        "Sin datos.",[1,2,3,4,5,6]));
+    }
+    panel.append(block);
+    return panel;
+  }
+  function hybridResearchPanel(state) {
+    const data=state.hybrid_research;
+    const panel=section("Hybrid Learning Engine");
+    if(!data){panel.append(node("p","Esperando datos del torneo.","source"));return panel;}
+    panel.append(node("p","Investigación experimental · carteras virtuales independientes. Sus saldos y resultados no se suman a la campaña de referencia.","source"));
+    const stages=data.episodes||{};
+    const metrics=node("div",null,"metrics");
+    metrics.append(metric("Comparaciones cerradas",format(stages.settled||0)),
+      metric("Comparaciones abiertas",format(stages.open||0)),
+      metric("Sin salida verificable",format(stages.unobservable||0)));
+    panel.append(metrics);
+    panel.append(table(["Motor","Saldo USD","PnL USD","Muestras","Operaciones"],(data.models||[]).map(r=>[
+      r.id+" · "+r.label,format(r.cash_usd,money),format(r.pnl_usd,money),format(r.observations),format(r.fills)
+    ]),"Sin observaciones todavia."));
+    if(data.usdt_research){
+      const u=data.usdt_research;
+      panel.append(node("h3","Torneo USDT · capital valorado en USD"));
+      panel.append(node("p","Conversiones virtuales con bid/ask USDT/USD observado y costes; sin mover el saldo operativo.","source"));
+      panel.append(table(["Motor","Saldo USD","PnL USD","Muestras","Operaciones"],(u.models||[]).map(r=>[
+        r.id+" · "+r.label,format(r.cash_usd,money),format(r.pnl_usd,money),format(r.observations),format(r.fills)
+      ]),"Sin cotizaciones sincronizadas todavia."));
+    }
+    const trial=state.native_cash_trial;
+    if(trial?.scenarios?.length){
+      panel.append(node("h3","Ensayo de reparto del efectivo disponible"));
+      panel.append(table(["Coste supuesto por destino","Kraken USD","Gate USDT","MEXC USDT","Coste total USD"],
+        trial.scenarios.map(s=>[s.assumed_cost_usdt_per_destination,...[s.kraken_usd,s.available_usdt.gate,
+          s.available_usdt.mexc,s.valuation_cost_usd].map(v=>format(Number(v),money))]),"",[0,1,2,3,4]));
+    }
+    const shadow=state.native_shadow;
+    if(shadow?.observations){
+      panel.append(node("h3","Estudio de ejecución y QPU"));
+      panel.append(node("p",shadow.markets+" mercados · "+shadow.labels+" comparaciones con libro posterior · "+shadow.physical_jobs+" trabajos físicos vinculados","source"));
+      if(shadow.last_trace){
+        const [market,side,,,,job,status]=shadow.last_trace;
+        panel.append(node("p",market+" · "+(side==="buy"?"compra":"venta")+" · "+status+(job?" · "+job:""),"source"));
+      }
+    }
+    if(state.native_quote_sources && Object.keys(state.native_quote_sources).length){
+      const sources=Object.entries(state.native_quote_sources);
+      panel.append(node("h3","Fuentes de valoración del inventario"));
+      panel.append(table(["Mercado","Fuente","Hora de observación"],sources.map(([market,q])=>[
+        market,q.source==="kraken_ws_v2_snapshot"?"Kraken WebSocket v2 · CRC32":"L2 público REST",
+        timestamp(new Date(q.source_at*1000).toISOString())
+      ]),"Sin cotizaciones verificadas."));
+    }
+    const cycle=state.native_cycle_report;
+    if(cycle?.results?.length&&(!cycle.epoch_sha256||cycle.epoch_sha256===state.native_portfolio?.epoch_sha256)){
+      panel.append(node("h3","Decisiones de ejecución · último ciclo"));
+      panel.append(table(["Mercado","Estado","Objetivo del modelo","Factor comité"],cycle.results.map(r=>{
+        const trace=r.screen?.allocation_trace;
+        return [r.market,nativeReason(r),
+          (trace?.model_target ?? r.forecast?.target_fraction)!=null?format((trace?.model_target ?? r.forecast?.target_fraction)*100)+" %":"—",trace?format(trace.committee_factor*100)+" %":"—"];
+      }),"Sin decisiones recientes."));
+    }
+    const l=state.native_learning||{};
+    panel.append(node("h3","Autoaprendizaje medido · USD/USDT"));
+    const lm=node("div",null,"metrics");
+    lm.append(metric("Predicciones selladas",format(l.predictions||0)),
+      metric("Resultados maduros",format(l.outcomes||0)),
+      metric("Muestras de entrenamiento",format(l.external_learning_samples||0)),
+      metric("Estudios IA acumulados",format(l.studies||0)),
+      metric("Roles utilizados en estudios",format(l.studied_roles||0)));
+    panel.append(lm);
+    if(l.worker)panel.append(node("p","Investigador: "+l.worker.state+(l.worker.error?" · "+l.worker.error:""),"source"));
+    if(l.long_horizons?.length){
+      panel.append(node("h3","Predicción prospectiva de horizontes largos"));
+      panel.append(table(["Horizonte","Predicciones","Resultados maduros","Error absoluto"],l.long_horizons.map(r=>[
+        r.minutes+" min",format(r.predictions),format(r.matured),r.mae==null?"—":format(r.mae*100)+" %"
+      ]),"Sin etiquetas maduras."));
+    }
+    const qi=data.tuna||{};
+    const names={login_required:"Autenticacion OAuth pendiente",authenticated:"Sesion API confirmada",unavailable:"No disponible",not_checked:"Pendiente de comprobacion"};
+    panel.append(node("h3","Tuna · Quantum Inspire"));
+    panel.append(node("p",names[qi.status]||qi.status||"Sin estado","source"));
+    panel.append(node("p","Benchmark sintetico no comercial separado; sin aplicar resultados Tuna al motor operativo.","source"));
+    if(qi.jobs?.length)panel.append(table(["QPU","Trabajo","Estado"],qi.jobs.map(j=>[j.backend,String(j.job_id??"—"),j.status]),""));
+    return panel;
+  }
   function overview(ctx) {
     const { state, stats, agents } = ctx;
     const grid = node("div", null, "overview qunbit-board"),
       core = node("div", null, "board-stack"),
       side = node("div", null, "board-stack");
-    const intro = node("section", null, "portfolio-card capital-sheet");
-    intro.append(node("h2", "Patrimonio", "capital-title"));
-    const amount = node(
-      "div",
-      format(state.equity_chf, money),
-      "portfolio-value",
-    );
-    amount.append(node("small", "CHF"));
-    const balance = node("div", null, "capital-balance");
-    const outcome = node("div", null, "capital-net " + tone(state.pnl_chf));
-    outcome.append(
-      node("small", "Resultado neto"),
-      node("strong", format(state.pnl_chf, francs)),
-    );
-    if (Number.isFinite(state.pnl_chf) && state.capital_chf > 0) {
-      const ratio = state.pnl_chf / state.capital_chf;
-      outcome.append(
-        node(
-          "span",
-          (ratio > 0 ? "+" : "") + percentage(ratio, 3) + " del capital",
-        ),
-      );
-    }
-    balance.append(amount, outcome);
-    intro.append(balance);
-    intro.append(node("p", "Desde la primera lectura registrada", "source"));
-    intro.append(canvasPlot("equity", stats.equity, true));
-    const metrics = node("div", null, "metrics");
-    metrics.append(
-      metric("Capital aportado", format(state.capital_chf, francs)),
-      metric("Efectivo", format(state.cash_chf, francs)),
-      metric(
-        "Posiciones",
-        format(
-          state.equity_chf == null || state.cash_chf == null
-            ? null
-            : state.equity_chf - state.cash_chf,
-          francs,
-        ),
-      ),
-    );
-    intro.append(metrics);
+    const intro = capitalSheet(state, stats);
     const hold = section("Posiciones");
     hold.append(assets(state));
     const screen = algorithm(state, stats, ctx.productPanel);
     screen.classList.add("scan-card");
     core.append(marketCoverage(state), screen, hold);
+    if(state.intraday_study)core.append(intradayPanel(state.intraday_study));
+    core.append(hybridResearchPanel(state), securitiesResearchPanel(state));
     const activity = section("Últimas ejecuciones");
     activity.classList.add("orders-card");
     if (stats.activity?.length) {
@@ -1107,11 +1765,11 @@ const UI = (() => {
               " " +
               o.asset +
               " · " +
-              format(o.gross_chf, francs),
+              orderMoney(o,'gross'),
           ),
           node(
             "p",
-            timestamp(o.at) + " · Comisión " + format(o.fee_chf, francs),
+            timestamp(o.at) + " · Comisión " + orderMoney(o,'fee'),
             "source",
           ),
         );
@@ -1177,18 +1835,18 @@ const UI = (() => {
         ]),
       );
     feed.append(
-      node("h3", "Libros de la cartera base en CHF"),
+      node("h3", "Libros de la cartera anterior · equivalentes USD"),
       node("p", state.source || "Fuente pendiente."),
       node("p", "Ciclo de valoración · " + timestamp(state.asof), "source"),
     );
     if (Object.keys(state.books || {}).length)
       feed.append(
         table(
-          ["Par", "Compra CHF", "Venta CHF"],
+          ["Instrumento", "Compra equiv. USD", "Venta equiv. USD"],
           Object.entries(state.books).map(([asset, b]) => [
-            asset + "/CHF",
-            format(b.bid, precise),
-            format(b.ask, precise),
+            asset + " · libro anterior",
+            equivalent(b.bid, precise),
+            equivalent(b.ask, precise),
           ]),
           "",
           [1, 2],
@@ -1228,11 +1886,11 @@ const UI = (() => {
     const perf = section("Resultado neto total");
     const value = node(
       "div",
-      format(data.pnl_chf),
+      equivalent(data.pnl_chf, money),
       "portfolio-value " + tone(data.pnl_chf),
     );
     value.dataset.metric = "pnl_chf";
-    value.append(node("small", "CHF"));
+    value.append(node("small", "USD (equiv.)"));
     perf.append(
       value,
       node(
@@ -1293,9 +1951,9 @@ const UI = (() => {
     return ["BTC", "ETH", "PAXG"].map((asset, i) => asset + " " + percentage(weights[i])).join(" · ");
   }
   function diversifiedStudy(study) {
-    const panel = section("Estudio semanal en CHF");
+    const panel = section("Estudio semanal · histórico reexpresado");
     panel.classList.add("weekly-study");
-    panel.append(node("p", "Cuatro carteras paper independientes comparan la asignación a BTC, ETH y PAXG. Cada una parte de 10.000 CHF.", "study-description"));
+    panel.append(node("p", "Cuatro carteras paper independientes comparan la asignación a BTC, ETH y PAXG. Cada una parte de su capital histórico; importes reexpresados al cambio actual.", "study-description"));
     if (!study) {
       panel.append(empty("Esperando la primera observación del estudio."));
       return panel;
@@ -1360,7 +2018,7 @@ const UI = (() => {
     const body = node("div", null, "performance-body"), main = node("div", null, "performance-owner");
     main.append(node("h3", "Cartera paper del titular"), node("strong", cents(i.owner_pnl_cents),
       "performance-pnl " + tone(i.owner_pnl_cents)), node("span", "P/L tras comisiones, excluidas las aportaciones"));
-    rows(main, [["Conservar CHF en el intervalo", cents(i.cash_pnl_cents)],
+    rows(main, [["Conservar efectivo en el intervalo histórico", cents(i.cash_pnl_cents)],
       ["P/L acumulado antes del corte", cents(i.inherited_pnl_cents)],
       ["Aportaciones del intervalo", cents(i.contributions_cents)]]);
     main.append(node("p", i.fresh_samples + "/" + i.expected_samples + " muestras previstas con posiciones valoradas a precios recientes."
@@ -1378,7 +2036,7 @@ const UI = (() => {
       if (full) {
         paired.append(node("p", "Último par completo · " + timestamp(full.at) + " · " + full.covered + "/" + full.total + " activos", "performance-caption"));
         rows(paired, [["Cartera operada", cents(full.owner_cents)], ["Inventario conservado", cents(full.frozen_cents)],
-          ["Efectivo en CHF", cents(full.cash_cents)], ["Operar menos conservar", cents(full.excess_cents)]]);
+          ["Efectivo · equivalente USD", cents(full.cash_cents)], ["Operar menos conservar", cents(full.excess_cents)]]);
       } else paired.append(node("p", "Aún no hay una valoración completa de ambas carteras.", "source"));
     } else paired.append(node("p", "Todavía no hay precios emparejados para el inventario inicial.", "source"));
     const depth = pair?.liquidity;
@@ -1413,6 +2071,28 @@ const UI = (() => {
   }
   function statistics(ctx) {
     const { state, stats } = ctx;
+    if(state.display_portfolio||state.native_portfolio){
+      const p=state.native_portfolio||state.display_portfolio;
+      const out=node("div");
+      out.append(capitalSheet(state,stats));
+      if(p.kind==="native_portfolio_v1"&&!matchingCampaign(p,stats))return out;
+      const figures=section("Actividad y riesgo");
+      figures.append(metric("Ejecuciones",format(stats.fills)),metric("Ciclos",format(stats.cycles)),
+        p.kind==="native_portfolio_v1" ? metric("Comisiones por divisa",nativeFees(p)) : metric("Comisiones equivalentes",format(p.fees_usd_mark,dollars)));
+      const risk=state.aggregate_risk;
+      if(risk){
+        const limits=risk.paper_recovery_policy;
+        figures.append(metric("Límite de caída",limits?format(limits.max_drawdown_pct)+" %":"Control activo"),
+          metric("Compras en recuperación",limits?format(limits.recovery_order_pct)+" % del patrimonio":"Límite de riesgo vigente"));
+      }
+      out.append(figures);
+      const positions=section("Distribución por activo");positions.append(assets(state));out.append(positions);
+      const bars=section("Compras y ventas");bars.append(canvasPlot("activity",stats.activity||[]));out.append(bars);
+      // Keep the historical studies accessible and correctly denominated.
+      const archive=node("details");archive.append(node("summary","Archivo de estudios y rendimiento anteriores"));
+      archive.append(ownerPerformance(stats.owner_performance),diversifiedStudy(state?.diversified_study));out.append(archive);
+      return out;
+    }
     const out = node("div");
     const summary = node("div", null, "metrics");
     summary.append(
@@ -1436,7 +2116,7 @@ const UI = (() => {
       const ratio = Number.isFinite(risk.non_chf_chf) && equity > 0
         ? " · " + percentage(risk.non_chf_chf / equity) : "";
       readings.append(
-        metric("Exposición fuera de CHF", format(risk.non_chf_chf, francs) + ratio),
+        metric("Exposición fuera de efectivo", format(risk.non_chf_chf, francs) + ratio),
         metric("Techo de exposición", percentage(risk.max_non_chf_pct == null ? null : risk.max_non_chf_pct / 100)),
         metric("Disponible para nuevas compras", format(risk.spendable_chf, francs)),
         metric("Caída máxima de sesión", percentage(risk.session_drawdown_limit_pct == null ? null : risk.session_drawdown_limit_pct / 100)),
@@ -1456,7 +2136,7 @@ const UI = (() => {
     stats.allocation.forEach((row) => {
       const item = node("li");
       const key = node("span");
-      key.append(node("i", null, "swatch"), document.createTextNode(row.asset));
+      key.append(node("i", null, "swatch"), document.createTextNode(displayAsset(row.asset)));
       item.append(key, node("span", format(row.value_chf, francs), "mono"));
       legend.append(item);
     });
@@ -1561,7 +2241,7 @@ const UI = (() => {
       table(
         ["Par", "Señal del informe", "Variación", "Última decisión del motor"],
         ["BTC", "ETH", "EUR", "USD"].map((asset) => [
-          asset + "/CHF",
+          asset + " · serie anterior",
           actionName[report.signals[asset]] || "Sin lectura",
           percentage(report.change?.[asset], 3),
           reasons[state.decisions?.[asset]] || "Sin decisión publicada",
@@ -1835,7 +2515,7 @@ const UI = (() => {
     return box;
   }
   function belenosMarket(key) {
-    return key.includes(":") ? verdictMarket(key) : key + "/CHF · Kraken";
+    return key.includes(":") ? verdictMarket(key) : key + " · serie anterior Kraken";
   }
   function verdictPanel(state, rows, full) {
     const ledger = state.physical_verdicts,
@@ -1951,7 +2631,7 @@ const UI = (() => {
       node(
         "h3",
         haveJournal
-          ? "Medición de los libros centrales en CHF"
+          ? "Medición de los libros históricos centrales"
           : "Procesador cuántico físico",
       ),
       node("strong", status[hw?.status] || "Sin lectura del servicio QPU"),
@@ -1965,7 +2645,7 @@ const UI = (() => {
           ready
             ? "El comité puede aplicar los resultados físicos vigentes de cada activo junto con los controles de riesgo."
             : haveJournal
-              ? "Los libros centrales en CHF esperan una medición aplicable a sus entradas. El comité evalúa sus controles de precio y riesgo."
+              ? "Los libros centrales anteriores esperan una medición aplicable a sus entradas. El comité evalúa sus controles de precio y riesgo."
               : "Sin dictamen QPU. El comité puede decidir con sus controles de precio y riesgo mientras se procesa la medición.",
         ),
       );
@@ -2039,7 +2719,7 @@ const UI = (() => {
           table(
             ["Par", ...bits.map((bit) => "Estado " + bit)],
             observed.map(([asset, counts]) => [
-              asset.includes(":") ? asset : asset + "/CHF",
+              asset.includes(":") ? asset : asset + " · serie anterior",
               ...bits.map((bit) => format(counts[bit] ?? 0)),
             ]),
             "",
@@ -2122,7 +2802,7 @@ const UI = (() => {
         : (row.local_buy_target_pct ?? row.max_buy_target_pct);
       card.dataset.source = measured ? "qpu" : "cpu";
       head.append(
-        node("h4", asset.includes(":") ? asset : asset + "/CHF"),
+        node("h4", asset.includes(":") ? asset : asset + " · serie anterior"),
         node(
           "strong",
           format(suggested) + (measured ? " % físico" : " % propuesto"),
@@ -2380,7 +3060,7 @@ const UI = (() => {
         body.append(block);
       }
     }
-    const special =
+    const special = a.specialist?.advisory_only ? null :
       a.id === 1
         ? technicalReport(a, state)
         : a.id === 7
@@ -2600,7 +3280,7 @@ const UI = (() => {
 
   const advisoryLabels = {
     pending: "Pendiente de análisis", running: "Analizando", retrying: "Reintentando",
-    completed: "Análisis terminado", suspended: "Suspendido", failed: "Análisis fallido",
+    completed: "Análisis terminado", suspended: "Suspendido", failed: "Análisis fallido", rejected: "Respuesta no validada", superseded: "Histórico",
   };
   const skillLabels = {
     ready: "Comprobado", cached: "Última lectura guardada", refreshing: "Actualizando",
@@ -2732,6 +3412,12 @@ const UI = (() => {
       facts.append(field);
     };
     append("Estado actual", advisoryLabels[advisory.state] || "Estado desconocido");
+    if (advisory.receipt_fresh === false && receipt)
+      append("Vigencia IA", "Respuesta histórica (más de 1 hora)");
+    if (advisory.receipt_fresh === true)
+      append("Vigencia IA", "Respuesta verificada en la última hora");
+    if (advisory.last_attempt?.captured)
+      append("Último trabajo solicitado", measuredAt(advisory.last_attempt.captured));
     if (advisory.state === "retrying" && advisory.error)
       append("Última incidencia del motor", advisory.error === "IncorrectSelection"
         ? "La respuesta no coincidía con los datos del ciclo. El HP volverá a consultarlo." : advisory.error);
@@ -2786,7 +3472,7 @@ const UI = (() => {
     const totals = node("div", null, "analyst-totals");
     totals.append(
       metric("Agentes", format(ctx.agents.length)),
-      metric("Con respuesta de IA", format(ctx.agents.filter(a => advisoryReceipt(a.ai_advisory)).length)),
+      metric("IA verificada última hora", format(ctx.agents.filter(a => advisoryReceipt(a.ai_advisory) && a.ai_advisory.receipt_fresh === true).length)),
       metric(
         "Con dictamen del analista",
         format(
@@ -2795,6 +3481,14 @@ const UI = (() => {
         ),
       ),
     );
+    const counts = new Map();
+    for (const a of ctx.agents) {
+      const source = a.specialist?.executor;
+      if (source === "EliteBook" || source === "ZBook") counts.set(source, (counts.get(source) || 0) + 1);
+    }
+    if (counts.size) field.append(node("p", Array.from(counts, ([name, n]) =>
+      name + " calculó " + n + (n === 1 ? " informe" : " informes")).join(" · ") +
+      ". El ZBook verifica los resultados. La IA comprueba la evidencia por separado.", "source"));
     toolbar.append(field, totals);
     const openedSkills = new Set(ctx.openedSkills || []);
     function redraw() {
@@ -2848,7 +3542,8 @@ const UI = (() => {
           ),
         );
         summary.append(
-          node("small", format(a.runs) + " evaluaciones", "agent-runs"),
+          node("small", format(a.runs) + " ciclos registrados" + (a.specialist?.executor ?
+            " · " + a.specialist.executor + " · " + timestamp(new Date(a.specialist.verified * 1000).toISOString()) : ""), "agent-runs"),
         );
         const receipt = advisoryReceipt(a.ai_advisory);
         if (a.ai_advisory) summary.append(node("span", receipt
@@ -2868,14 +3563,14 @@ const UI = (() => {
     redraw();
     return out;
   }
-  function optimizerPanel(status, current) {
+  function optimizerPanel(status, current, portfolio) {
     const panel = section("Optimización del motor");
     panel.classList.add("optimizer-panel");
     if (!status || status.phase === "unavailable") {
       panel.append(empty("El informe de optimización está pendiente de lectura."));
       return panel;
     }
-    const num = (v, suffix="") => Number.isFinite(v) ? v.toLocaleString("es-ES",{maximumFractionDigits:4}) + suffix : "Sin medida";
+    const num = (v, suffix="") => suffix===" CHF"?equivalent(v):Number.isFinite(v) ? v.toLocaleString("es-ES",{maximumFractionDigits:4}) + suffix : "Sin medida";
     const date = v => Number.isFinite(v) ? new Date(v*1000).toLocaleString("es-ES") : "Pendiente";
     const phase = value => ({running:"En curso", completed:"Completado", failed:"Fallido", pending:"Pendiente",
       idle:"En espera",waiting:"En espera", blocked:"Bloqueado", skipped:"Omitido"}[value] || value || "Pendiente");
@@ -2908,10 +3603,11 @@ const UI = (() => {
       return panel;
     }
     const f=report.financial || {}, x=report.experiments || {}, r=report.resources || {}, q=report.quantum || {};
-    facts(panel,[["Resultado neto",num(f.net_pnl_chf," CHF")],["Realizado",num(f.realized_pnl_chf," CHF")],
+    const archive=portfolio?.kind==="native_portfolio_v1" ? fold("Informe financiero archivado") : null;
+    facts(archive || panel,[["Resultado neto",num(f.net_pnl_chf," CHF")],["Realizado",num(f.realized_pnl_chf," CHF")],
       ["En posiciones abiertas",num(f.unrealized_pnl_chf," CHF")],["Comisiones",num(f.fees_chf," CHF")],
       ["Mayor caída",num(f.drawdown_pct," %")],["Operaciones",num(f.operations)]]);
-    const money=fold("Riesgo y conciliación");
+    const money=archive || fold("Riesgo y conciliación");
     facts(money,[["Saldo valorado",num(f.equity_chf," CHF")],["Capital aportado",num(f.capital_contributed_chf," CHF")],
       ["Fecha de valoración",date(f.as_of)],["Compras",num(f.buys)],["Ventas",num(f.sells)],
       ["Días con retorno",num(f.daily_returns_count)],["Sharpe",num(f.sharpe)],["Sortino",num(f.sortino)],
@@ -3049,6 +3745,12 @@ const UI = (() => {
 
   return {
     optimizerPanel,
+    nativeFees,
+    setDisplayReference,
+    legacyUSD,
+    equivalent,
+    dollars,
+    displayAsset,
     quantumEvidencePanel,
     marketCoverage,
     weeklyBudget,
@@ -3059,6 +3761,7 @@ const UI = (() => {
     assets,
     trades,
     overview,
+    capitalSheet,
     statistics,
     lifetime,
     agentsView,

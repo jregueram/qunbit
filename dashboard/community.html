@@ -21,7 +21,7 @@
     <section class="shell gate" id="gate">
       <div class="gate-intro">
         <div class="identity-mark" aria-hidden="true"><img src="/qunbit-symbol.svg" alt=""></div>
-        <div><h1>Comunidad<br>de inversores</h1><p>Comparte tus análisis en imágenes y compite con una cartera virtual de 100 CHF.</p></div>
+        <div><h1>Comunidad<br>de inversores</h1><p>Comparte tus análisis en imágenes y compite con una cartera virtual valorada en USD.</p></div>
       </div>
       <div class="gate-form">
         <div class="mode-switch"><button type="button" id="mode-login" aria-pressed="true">Entrar</button><button type="button" id="mode-register" aria-pressed="false">Crear perfil</button></div>
@@ -71,7 +71,7 @@
           <aside class="panel allocation"><h3>Tu asignación</h3><p id="own-cash"></p><p class="hint" id="own-holdings"></p>
             <form id="allocation-form"><label for="asset">Activo</label><select id="asset"><option>BTC</option><option>ETH</option><option>EUR</option><option>USD</option></select>
               <label for="allocation-percent">Porcentaje objetivo de la cartera</label><div class="percent"><input id="allocation-percent" type="number" step="1" min="0" max="100" value="0" required><span>%</span></div>
-              <small class="hint">El resto se conserva en CHF. Elige 0 % para volver a efectivo.</small>
+              <small class="hint">El resto se conserva en efectivo. Elige 0 % para volver a efectivo.</small>
               <button type="submit" id="allocate" class="primary">Aplicar asignación</button><p class="notice" id="allocation-feedback" role="status"></p>
             </form></aside>
         </div>

@@ -5,7 +5,6 @@ import math
 import re
 from statistics import mean, pstdev, correlation, median
 from functools import lru_cache
-from engines.inference.router import classify
 from digital_twin.margin import microcapital
 
 FUNCTIONS = {}
@@ -163,6 +162,10 @@ def hft(books):
 
 @analyst(9, "account")
 def derivative(a):
+    if a.get("reference")=="USD":
+        notional=a["cash_usd"]*3;eq=a["cash_usd"]-.20*notional;maintenance=.10*notional*.8
+        return result(f"Escenario lineal tras choque: {eq:.2f} USD",reference="USD",notional_usd=notional,
+                      post_gap_equity_usd=eq,post_gap_maintenance_usd=maintenance,liquidation=eq<=maintenance)
     collateral = a["cash_chf"]
     # One hypothetical linear contract, 3x long. Gap loss measured before exit costs.
     notional = collateral * 3
@@ -195,6 +198,10 @@ def pairs(f):
 
 @analyst(11, "account")
 def allocation(a):
+    if a.get("reference")=="USD":
+        eq=a["equity_usd"]
+        weights={p["asset"]:float(p["value_usd"])/eq if eq else 0 for p in a["balances"]}
+        return result(f"Patrimonio paper {eq:.2f} USD",reference="USD",equity_usd=eq,weights=weights,hhi=sum(v*v for v in weights.values()))
     weights = {
         p["asset"]: float(p["value_chf"]) / a["equity_chf"] if a["equity_chf"] else 0
         for p in a["balances"]
@@ -209,6 +216,9 @@ def allocation(a):
 
 @analyst(12, "account")
 def accounting(a):
+    if a.get("reference")=="USD":
+        diff=round(sum(float(p["value_usd"]) for p in a["balances"])-a["equity_usd"],8)
+        return result(f"Diferencia USD {diff:.4f}",reference="USD",difference_usd=diff,reconciled=abs(diff)<=.02,assets=len(a["balances"]))
     difference = round(
         sum(float(p["value_chf"]) for p in a["balances"]) - a["equity_chf"], 8
     )
@@ -223,7 +233,9 @@ def accounting(a):
 @analyst(13, "account")
 def risk(a):
     flags = [k for k in ("halted", "reconciliation_required") if a.get(k)]
-    if a["cash_chf"] < 0:
+    ref=a.get("reference","CHF")
+    cash=a["cash_usd" if ref=="USD" else "cash_chf"]
+    if cash < 0:
         flags.append("negative_cash")
     if a["mode"] != "paper":
         flags.append("invalid_mode")
@@ -234,7 +246,7 @@ def risk(a):
         ),
         veto=bool(flags),
         reasons=flags,
-        cash_chf=a["cash_chf"],
+        **({"cash_usd":cash,"reference":"USD"} if ref=="USD" else {"cash_chf":cash}),
     )
 
 
@@ -267,6 +279,9 @@ def tax(orders):
 
 @analyst(16, "account")
 def currency(a):
+    if a.get("reference")=="USD":
+        parts={p["asset"]:float(p["value_usd"]) for p in a["balances"]}
+        return result("Saldos valorados en USD",reference="USD",parts_usd=parts,total_usd=sum(parts.values()))
     parts = {
         p["asset"]: float(p["quantity"]) * float(p["price_chf"]) for p in a["balances"]
     }
@@ -348,6 +363,10 @@ def evolution(l):
 
 @analyst(22, "account")
 def stress(a):
+    if a.get("reference")=="USD":
+        shocks={p["asset"]:0 if p["asset"]=="USD_cash" else -.45 for p in a["balances"]}
+        loss=sum(float(p["value_usd"])*shocks[p["asset"]] for p in a["balances"])
+        return result(f"Escenario adverso {loss:.2f} USD",reference="USD",change_usd=loss,after_usd=a["equity_usd"]+loss,shocks=shocks)
     shocks = {"CHF": 0, "USD": -0.08, "EUR": -0.06, "BTC": -0.35, "ETH": -0.45}
     loss = sum(
         float(p["value_chf"]) * shocks.get(p["asset"], -0.2) for p in a["balances"]
@@ -383,6 +402,11 @@ def twin(a, books):
 
 @analyst(24, "account")
 def micro(a):
+    if a.get("reference")=="USD":
+        cents=max(0,round(a["cash_usd"]*100))
+        if not cents:return result("Sin efectivo disponible",reference="USD",cash_cents=0,eligible=False)
+        m=microcapital(cash_cents=cents,notional_cents=max(1,cents//10),roundtrip_fixed_cents=12,roundtrip_bps=20,target_bps=40)
+        return result("Escenario de costes USD",reference="USD",cash_cents=cents,**m)
     cents = max(0, round(a["cash_chf"] * 100))
     if cents == 0:
         return result("Sin efectivo disponible", cash_cents=0, eligible=False)
@@ -531,6 +555,7 @@ def compare(l):
 
 @lru_cache(maxsize=8)
 def local_inference(returns, model):
+    from engines.inference.router import classify
     return classify(list(returns), local_model=model)
 
 

@@ -5,6 +5,7 @@ import logging
 import os
 import subprocess
 import sys
+from scripts.specialized_maintenance import detached_env
 from datetime import datetime
 from pathlib import Path
 
@@ -29,6 +30,7 @@ def start(directory, authority=AUTHORITY):
                 "--watch",
             ],
             cwd=ROOT,
+            env=detached_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

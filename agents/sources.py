@@ -4,6 +4,9 @@ from datetime import datetime, timezone, date
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 import csv
+import certifi
+import ssl
+from urllib.request import HTTPSHandler
 import hashlib
 import io
 import json
@@ -31,12 +34,17 @@ class StrictEndpoint(HTTPRedirectHandler):
 
 def fetch(url, limit):
     if url not in (RSS, SEC, editorial.FEED, editorial.SPANISH_FEED, venues.BITSTAMP_BOOK, *FX.values(),
-                   *research_sources.ENDPOINTS, *(feed[2] for feed in editorial.MARKET_FEEDS.values())):
+                   *research_sources.ENDPOINTS, *(feed[2] for feed in editorial.RSS_FEEDS.values())):
         raise ValueError("Origen no permitido")
     return read_public(url,limit)
 
+# Windows can lack the issuer of the ECB certificate in a fresh installation.
+# Use the maintained public CA bundle and retain HTTPS hostname verification.
+PUBLIC_TLS = ssl.create_default_context(cafile=certifi.where())
+
+
 def read_public(url,limit):
-    with build_opener(StrictEndpoint()).open(
+    with build_opener(StrictEndpoint(), HTTPSHandler(context=PUBLIC_TLS)).open(
         Request(url, headers={"User-Agent": "Qunbit/0.2 (public research)"}), timeout=5
     ) as response:
         raw = response.read(limit + 1)
@@ -232,7 +240,7 @@ class SourceCache:
                     and isinstance(v.get("timestamp"), (float, int))
                     and math.isfinite(v["timestamp"])
                     and k in ("financial", "news", "fx", "editorial", "mundo", "fundamentals",
-                              "official_macro", "policy_news", "network_activity", *editorial.MARKET_FEEDS)
+                              "official_macro", "policy_news", "network_activity", *editorial.RSS_FEEDS)
                 }
             except OSError, ValueError, TypeError, AttributeError:
                 pass
@@ -270,6 +278,7 @@ class SourceCache:
             ("official_macro", 14400),
             ("policy_news", 1800),
             ("network_activity", 14400),
+            *((kind, 600) for kind in editorial.ISSUER_FEEDS),
         ):
             if self.stop.is_set():
                 break
@@ -288,8 +297,8 @@ class SourceCache:
                     result=editorial.parse(self.transport(editorial.FEED,500_000))
                 elif kind=="mundo":
                     result=editorial.parse(self.transport(editorial.SPANISH_FEED,500_000),"es")
-                elif kind in editorial.MARKET_FEEDS:
-                    _, domain, url = editorial.MARKET_FEEDS[kind]
+                elif kind in editorial.RSS_FEEDS:
+                    _, domain, url = editorial.RSS_FEEDS[kind]
                     result = editorial.parse(self.transport(url, 500_000), domain=domain)
                 elif kind == "financial":
                     result = filings(self.transport(SEC, 12_000_000))

@@ -1,6 +1,6 @@
 """Screen independent venue snapshots. Shortlists are research input, not orders."""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 import gzip
 import hashlib
 import json
@@ -15,6 +15,7 @@ from paper_trading.v2_sizing import FEE, SLIPPAGE
 from paper_trading.entry_fees import entry_reserve
 
 INTERVAL = 30
+PUBLISH_BUDGET = 5.0
 FRESH = 90
 PAGE = 35
 COST_SELL = (1 - float(SLIPPAGE)) * (1 - float(FEE))
@@ -42,7 +43,7 @@ def market_status(row, now):
     return row.get("status", "observed")
 
 
-def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
+def classify(row, previous, source_at, received, *, reserve_entry_fees=False, native_settlement=False):
     bid, ask = row["bid"], row["ask"]
     spread = (
         10000 * (ask - bid) / ((bid + ask) / 2) if bid and ask and ask >= bid else None
@@ -64,16 +65,22 @@ def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
         ):
             # The first pass has no FX depth yet. Include the modelled charges
             # of the conversion; its observed spread is checked in the second pass.
-            legs = 1 if row.get("quote") == "CHF" else 2
+            native=native_settlement and row.get("quote") in ("USD","USDT","EUR")
+            settlement=row["quote"] if native else "CHF"
+            legs = 1 if native or row.get("quote") == "CHF" else 2
             friction = (COST_SELL / COST_BUY) ** legs
             buy_friction = friction
             if reserve_entry_fees:
                 # The same two quoted touches; change only the hurdle for opening risk.
                 buy_friction = 1.0
                 slip = float(SLIPPAGE)
-                for bps, _ in entry_reserve(row):
+                for bps, _ in entry_reserve(row,settlement=settlement):
                     fee = max(float(FEE),bps / 10000)
                     buy_friction *= (1-slip)*(1-fee)/((1+slip)*(1+fee))
+            if native:
+                # The funded venue holds its native quote currency; neither
+                # opening nor closing this spot position requires an FX leg.
+                friction=buy_friction
             score = 10000 * (bid / previous["ask"] * buy_friction - 1)
             if ask:
                 down = 10000 * (previous["bid"] / ask * friction - 1)
@@ -120,6 +127,7 @@ def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
                 previous.get("bid") if previous else None,
                 score,
                 down,
+                "native" if native_settlement else "legacy",
             ],
             allow_nan=False,
         ).encode()
@@ -132,6 +140,7 @@ def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
     return {
         **row,
         "batch_model": model,
+        "screen_settlement":row["quote"] if native_settlement and row.get("quote") in ("USD","USDT","EUR") else "CHF",
         "source_at": source_at,
         "received_at": received,
         "expires_at": min(
@@ -143,7 +152,7 @@ def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
         "rank_bps": max(score, down)
         if score is not None and down is not None
         else score,
-        "research_signal": ("buy" if score > 0 else "sell")
+        "research_signal": ("buy" if score > 0 and (down is None or score>=down) else "sell")
         if status == "candidate"
         else "watch",
         "comparison_s": elapsed,
@@ -156,11 +165,12 @@ def classify(row, previous, source_at, received, *, reserve_entry_fees=False):
 
 
 class MarketUniverse:
-    def __init__(self, directory, *, transport=fetch, clock=time.time, cross=None, reserve_entry_fees=False):
+    def __init__(self, directory, *, transport=fetch, clock=time.time, cross=None, reserve_entry_fees=False, native_settlement=False):
         self.path = Path(directory) / "market-universe.json.gz"
         self.stat_path = self.path.with_name("market-universe-counters.json")
         self.transport, self.clock, self.cross = transport, clock, cross
         self.reserve_entry_fees = reserve_entry_fees
+        self.native_settlement = bool(native_settlement)
         self.catalogs = {}
         self.venues = {}
         self.meta = {}
@@ -171,6 +181,8 @@ class MarketUniverse:
         self.rate = {}
         self.lock = threading.Lock()
         self.refresh_lock = threading.Lock()
+        self._workers = None
+        self._inflight = {}
         self.stop = threading.Event()
         self.thread = None
         self._restore()
@@ -209,6 +221,14 @@ class MarketUniverse:
                     for row in rows.values():
                         if row.get("status") == "candidate" and row.get("research_signal") == "buy":
                             row.update(status="warmup",research_signal="watch",rank_bps=None,score_bps=None)
+            if bool(data.get("native_settlement"))!=self.native_settlement:
+                for rows in self.venues.values():
+                    for row in rows.values():
+                        # Preserve the last actual quote and its timestamps.
+                        # Discard only model/ranking derived under a different currency.
+                        if row.get("status") in ("candidate","below_cost"):
+                            row.update(status="warmup",research_signal="watch",rank_bps=None,score_bps=None,
+                                sell_score_bps=None,batch_model=None)
             self.meta = data["sources"]
             self.total_evaluations = data["total"]
             self.batches = data["batches"]
@@ -240,7 +260,8 @@ class MarketUniverse:
         observed = quotes(venue, raw, metadata[1])
         rows = {
             r["market_key"]: classify(
-                r, previous.get(r["market_key"]), source, received, reserve_entry_fees=self.reserve_entry_fees
+                r, previous.get(r["market_key"]), source, received, reserve_entry_fees=self.reserve_entry_fees,
+                native_settlement=self.native_settlement
             )
             for r in observed.values()
         }
@@ -286,7 +307,8 @@ class MarketUniverse:
                     prior = (
                         previous if previous and previous.get("input_hash") else None
                     )
-                    r = classify(r, prior, r["source_at"], r["received_at"], reserve_entry_fees=self.reserve_entry_fees)
+                    r = classify(r, prior, r["source_at"], r["received_at"], reserve_entry_fees=self.reserve_entry_fees,
+                                 native_settlement=self.native_settlement)
             rows[r["market_key"]] = {
                 **r,
                 "status": r.get("status") or ("veto" if r.get("veto") else "observed"),
@@ -355,27 +377,36 @@ class MarketUniverse:
             started = time.monotonic()
             updates = {}
             errors = {}
-            with ThreadPoolExecutor(
-                max_workers=4, thread_name_prefix="mercados"
-            ) as pool:
-                futures = {
-                    pool.submit(self._venue, venue, now): venue for venue in URLS
-                }
-                if self.cross:
-                    futures[pool.submit(self._cross, now)] = "cross"
-                for future in as_completed(futures):
-                    venue = futures[future]
-                    try:
-                        updates[venue] = future.result()
-                    except (
-                        OSError,
-                        ValueError,
-                        KeyError,
-                        IndexError,
-                        TypeError,
-                        OverflowError,
-                    ) as exc:
-                        errors[venue] = type(exc).__name__
+            # A slow reference feed must not age out every spot book. Keep
+            # at most one request per source, even across multiple timeouts.
+            # A per-tick pool context would join its stragglers on __exit__.
+            if self._workers is None:
+                self._workers = ThreadPoolExecutor(max_workers=len(URLS)+1, thread_name_prefix="mercados")
+            started_now = []
+            for venue in list(URLS) + (["cross"] if self.cross else []):
+                if venue not in self._inflight:
+                    args = (self._cross, now) if venue == "cross" else (self._venue, venue, now)
+                    future = self._workers.submit(*args)
+                    self._inflight[venue] = future
+                    started_now.append(future)
+            if started_now:
+                wait(started_now, timeout=PUBLISH_BUDGET)
+            for venue, future in list(self._inflight.items()):
+                if not future.done():
+                    errors[venue] = "publication_timeout"
+                    continue
+                del self._inflight[venue]
+                try:
+                    rows, meta = future.result()
+                    # Do not reset exchange timestamps or count expired late
+                    # responses as fresh samples. Cross rows expire individually.
+                    if venue != "cross" and self.clock() >= meta["expires_at"]:
+                        errors[venue] = "expired_response"
+                        continue
+                    updates[venue] = rows, meta
+                except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError,
+                        ArithmeticError, RuntimeError, AttributeError) as exc:
+                    errors[venue] = type(exc).__name__
             with self.lock:
                 old_cross = self.venues.get("cross", {})
                 for venue, (rows, meta) in updates.items():
@@ -407,6 +438,7 @@ class MarketUniverse:
                 gap = at - self.rate.get("ended_at", at)
                 self.rate = {
                     "ended_at": at,
+                    "deferred_sources": sorted(k for k,reason in errors.items() if reason=="publication_timeout"),
                     "evaluated": evaluated,
                     "observed_products": len(fresh_keys),
                     "batch_model_observed": sum(bool(self.by_key[k].get("batch_model")) for k in fresh_keys),
@@ -453,6 +485,7 @@ class MarketUniverse:
                 snap = dict(
                     schema=1,
                     reserve_entry_fees=self.reserve_entry_fees,
+                    native_settlement=self.native_settlement,
                     venues=self.venues,
                     sources=self.meta,
                     total=self.total_evaluations,
@@ -492,6 +525,11 @@ class MarketUniverse:
         self.stop.set()
         if self.thread:
             self.thread.join()
+        with self.refresh_lock:
+            if self._workers is not None:
+                self._workers.shutdown(wait=False, cancel_futures=True)
+                self._workers = None
+                self._inflight = {k:v for k,v in self._inflight.items() if not v.cancelled()}
 
     def lookup(self, market_key, now=None):
         with self.lock:
@@ -499,6 +537,56 @@ class MarketUniverse:
         if not row:
             return None
         return self._view(row, self.clock() if now is None else now)
+
+    def alternate_native_routes(self,base,venue,now):
+        # Discovery only. A matching ticker still needs its own native forecast,
+        # committee, book and venue-specific trading rules.
+        with self.lock:
+            rows=[r for r in self.by_key.values() if r.get("base")==base and r.get("venue")!=venue
+                  and r.get("venue") in ("kraken","gate","mexc") and r.get("quote") in ("USD","USDT","EUR")]
+        return [r for r in (self._view(item,now) for item in rows) if r.get("manual_available")]
+
+    def native_reference(self,key,now):
+        """Use verified identity/rules for held inventory or the valuation cross.
+        A stale bulk ticker does not prove a fresh order book. The caller must
+        obtain and validate a separate public L2 snapshot before any use.
+        """
+        with self.lock:
+            row=self.by_key.get(key)
+            row=dict(row) if row else None
+            if key=="kraken:USDTZUSD" and (row is None or row.get("status")=="invalid_book"):
+                # Only the online AssetPairs record can supply an identity here.
+                # The bulk ticker is neither a settlement price nor a source of lots.
+                return self._settlement_reference25(row,now)
+        if not row or row.get("venue") not in ("kraken","gate","mexc"):return None
+        if row.get("status") in ("closed","reference","clock_skew") or not row.get("manual_available"):return None
+        seen=row.get("catalog_observed_at")
+        if type(seen) not in (int,float) or not 0<=now-seen<21600:return None
+        if row.get("market_key")!=key or row.get("quote") not in ("USD","USDT","EUR"):return None
+        return row
+
+    def _settlement_reference25(self, ticker, now):
+        from paper_trading.native_currency import decimal
+        meta=self.catalogs.get("kraken")
+        if not meta:return None
+        seen,items=meta
+        if type(seen) not in (float,int) or not 0<=now-seen<21600:return None
+        ref=items.get("USDTZUSD")
+        identity=dict(market_key="kraken:USDTZUSD",venue="kraken",market_id="USDTZUSD",
+                      base="USDT",quote="USD",asset_class="stablecoin",wsname="USDT/USD",
+                      altname="USDTUSD",catalog_observed_at=seen)
+        if not isinstance(ref,dict) or any(ref.get(k)!=v for k,v in identity.items()):return None
+        if ticker is not None and any(ticker.get(k)!=v for k,v in identity.items()):return None
+        try:
+            for k in ("quantity_step","min_quantity","min_quote"):
+                val=decimal(ref[k],positive=True)
+                if ticker is not None and val!=decimal(ticker[k],positive=True):return None
+                identity[k]=ref[k]
+        except (KeyError,ValueError,ArithmeticError,TypeError):
+            return None
+        # An isolated copy. This never makes the missing ticker selectable,
+        # and independently validated depth remains mandatory at settlement.
+        return dict(identity,manual_available=True,status="settlement_metadata_only")
 
     def _view(self, row, now):
         status = market_status(row, now)
@@ -513,12 +601,13 @@ class MarketUniverse:
             }
         return dict(row)
 
-    def shortlist(self, now, limit=8):
+    def shortlist(self, now, limit=8, *, funded=None):
         with self.lock:
             products, batch = self.by_key, self.batches
         limit = max(0, min(50, limit))
         ordered = sorted(
-            (r for r in products.values() if market_status(r, now) == "candidate"),
+            (r for r in products.values() if market_status(r, now) == "candidate"
+               and (funded is None or (r.get("venue"),r.get("quote")) in funded)),
             key=lambda r: (-research_priority(r), -(r.get("rank_bps") or 0), r["market_key"]),
         )
         if len(ordered) <= limit:
@@ -540,13 +629,14 @@ class MarketUniverse:
                 break
         return [dict(r) for r in result]
 
-    def research_rotation(self, now, limit=2):
+    def research_rotation(self, now, limit=2, *, funded=None):
         """Reserve a turn for liquid pairs even when the last snapshot missed its cost hurdle."""
         with self.lock:
             products = self.by_key
         pool = sorted((r for r in products.values()
                        if market_status(r, now) == "below_cost" and r.get("manual_available")
-                       and r.get("comparison_s") is not None),
+                       and r.get("comparison_s") is not None
+                         and (funded is None or (r.get("venue"),r.get("quote")) in funded)),
                       key=lambda r:r["market_key"])
         count = min(max(0,limit),len(pool))
         if not count:

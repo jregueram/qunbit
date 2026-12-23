@@ -2,7 +2,16 @@ import Foundation
 import WebKit
 
 enum Portal {
-    static let origin = URL(string: "https://qunbit-relay.onrender.com")!
+    static let origin: URL = {
+        guard let file = Bundle.main.url(forResource: "public-origin", withExtension: "txt"),
+              let text = try? String(contentsOf: file, encoding: .utf8),
+              let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "https", let host = url.host, host.hasSuffix(".ts.net"),
+              url.absoluteString == "https://" + host else {
+            preconditionFailure("Missing or invalid private Qunbit origin")
+        }
+        return url
+    }()
     static let member = origin.appendingPathComponent("mi-cuenta.html")
     static let taskID = "ch.qunbit.terminal.contribution"
 

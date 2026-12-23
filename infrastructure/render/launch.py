@@ -1,6 +1,7 @@
 """Arranque local del conector Render ya aprovisionado, sin abrir otra ventana."""
 
 import os
+import json
 from pathlib import Path
 import subprocess
 from backend.process_lifecycle import spawn, shutdown
@@ -22,6 +23,13 @@ def request_reconnect():
 
 
 def start_if_configured():
+    approval = ROOT / ".tools/approved-android.json"
+    if approval.is_file():
+        try:
+            if json.loads(approval.read_bytes()).get("channel")=="tailnet":
+                return False
+        except (OSError,ValueError,AttributeError):
+            return False
     profile = ROOT / ".tools/qunbit-render"
     if not all((profile / name).is_file() for name in ("origin.txt", "device.token")):
         return False

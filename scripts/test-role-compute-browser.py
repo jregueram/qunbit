@@ -205,7 +205,7 @@ def main():
                 page.set_viewport_size({"width":width,"height":720})
                 assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 1, ("cómputo",width)
                 assert tablet.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
-
+            
             for mode, old, expected in [("running",True,"Última medición guardada"),
                                         ("no_fresh_data",False,"Esperando cotizaciones recientes"),
                                         ("failed",False,"Sin conexión con el medidor"),

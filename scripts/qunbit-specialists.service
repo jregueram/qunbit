@@ -1,0 +1,18 @@
+[Unit]
+Description=Qunbit private specialist reports
+After=qunbit-compute.service
+
+[Service]
+WorkingDirectory=%h/.local/share/qunbit-compute/specialists-v1
+ExecStart=/usr/bin/python3 -B -s -E -m scripts.specialist_worker
+Restart=on-failure
+RestartSec=12
+UMask=0077
+Nice=10
+MemoryMax=512M
+TasksMax=8
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+

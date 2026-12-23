@@ -32,11 +32,12 @@
       <main class="auth-panel">
         <div class="auth-box">
           <div class="account-switch" aria-label="Acceso a Qunbit">
-            <a id="back-login" href="#acceso" aria-current="page">Entrar</a
-            ><a id="create-account" href="#alta-correo">Crear cuenta</a>
+            <a id="back-login" href="#administrador" aria-current="page">Administrador</a
+            ><a id="create-account" href="/mi-cuenta.html#crear-cuenta">Crear cuenta individual</a>
           </div>
-          <h1 id="auth-title">Iniciar sesión</h1>
-          <p id="auth-desc">Consulta tus cuentas, tu cartera paper y las respuestas del equipo IA.</p>
+          <h1 id="auth-title">Acceso del administrador</h1>
+          <p id="auth-desc">Acceso reservado al propietario del motor de Qunbit.</p>
+          <a id="member-entry" class="secondary center" href="/mi-cuenta.html">Entrar como usuario · Mi cuenta</a>
           <button id="bio-unlock" class="secondary" type="button" hidden>Entrar con biometría</button>
           <form id="account-form">
             <div id="email-field">
@@ -81,7 +82,7 @@
             </button>
           </form>
           <div id="signup">
-            <a class="secondary" href="/mi-cuenta.html">Mi cuenta individual · Entrar o registrarme</a>
+            <a class="secondary" href="/mi-cuenta.html#crear-cuenta">Crear una cuenta de usuario normal</a>
             <a class="secondary" href="/community.html">Comunidad de inversores ↗</a>
             <a
               id="google"

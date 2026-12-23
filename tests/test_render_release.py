@@ -100,7 +100,7 @@ class Release(unittest.TestCase):
         )
         app = module_from_spec(spec_from_loader(loader.name, loader))
         loader.exec_module(app)
-        public = "https://qunbit-release-test.onrender.com"
+        public = "https://qunbit-release-test.example-tailnet.ts.net"
         with (
             TemporaryDirectory() as temp,
             patch.dict(os.environ, {"QUNBIT_PUBLIC_ORIGIN": ""}),
@@ -131,19 +131,29 @@ class Release(unittest.TestCase):
             self.assertEqual(panel.call_args.args, (public,))
             self.assertFalse(panel.call_args.kwargs["local"])
             confirm.assert_called_with(False)
-            profile = app.ROOT / ".tools/qunbit-render"
-            profile.mkdir(parents=True)
-            (profile / "device.token").write_text("fixture")
-            (profile / "origin.txt").write_text(public)
-            for url in (public, ""):
-                engine.reset_mock()
-                connector.reset_mock()
-                origin.write_text(url)
+            profile = app.ROOT / ".tools/qunbit-tailnet"
+            (profile / "android").mkdir(parents=True)
+            meta = {"versionCode": 85, "versionName": "2.0.0-beta.34"}
+            (profile / "android/latest.json").write_text(json.dumps(meta))
+            (app.ROOT / ".tools/approved-android.json").write_text(json.dumps({
+                "channel": "tailnet", "origin": public, "apk": meta}))
+            engine.reset_mock()
+            connector.reset_mock()
+            origin.write_text(public)
+            app.run([])
+            engine.assert_called_once()
+            connector.assert_called_once_with(app.ROOT, public)
+            self.assertEqual(panel.call_args.args, (app.LOCAL_ORIGIN,))
+            self.assertEqual(panel.call_args.kwargs["relay"], public)
+            # Old Render origins must not launch an owner or a remote client.
+            engine.reset_mock()
+            connector.reset_mock()
+            origin.write_text("https://qunbit-release-test.onrender.com")
+            with self.assertRaises(ValueError):
                 app.run([])
-                engine.assert_called_once()
-                connector.assert_called_once()
-                self.assertEqual(panel.call_args.args, (app.LOCAL_ORIGIN,))
-                self.assertEqual(panel.call_args.kwargs["relay"], public)
+            engine.assert_not_called()
+            connector.assert_not_called()
+            origin.write_text(public)
             engine.reset_mock()
             connector.reset_mock()
             panel.reset_mock()

@@ -2,7 +2,7 @@
 
 from statistics import fmean
 from decimal import Decimal as D
-from math import sqrt
+from math import sqrt, isfinite
 from backend.identity import Denied
 from paper_trading.entry_quality import EntryQuality
 from paper_trading.entry_fees import describe
@@ -19,13 +19,16 @@ def scan(
     committee_factor=None, committee_veto=False, quantity_step=None, cost_guard=False, legs=1,
     tactical_buy_target_pct=None, belenos_target_pct=None, provider_target_pct=None,
     observe_cost_margin=None, confirm_signal_cost=False, cost_reserve=None, market_lot=None,
-    autonomous=False, allocation_fraction=None,
+    autonomous=False, allocation_fraction=None, native_terms=None, native_forecast_mean=None,
 ):
     """Compare four price rules, six horizons and seven explicit allocations.
 
     Outputs distinguish configurations scored, feasible orders after deduplication
     and the single selected order. A score is a heuristic, not a forecast of profit.
     """
+    if native_forecast_mean is not None and (native_terms is None or signal!="buy" or
+            not autonomous or type(native_forecast_mean) not in (int,float) or not isfinite(native_forecast_mean)):
+        raise ValueError("native_forecast_screen_identity")
     if autonomous:
         if allocation_fraction is None or not 0 <= allocation_fraction <= 1:
             raise ValueError("El perfil autónomo necesita una asignación válida")
@@ -61,11 +64,21 @@ def scan(
     preview=None
     spread = float((book.ask - book.bid) / book.mid)
     fresh = book.current(now)
-    cash = cents(str(cash_chf))
-    equity = cents(str(equity_chf))
+    if native_terms is None:
+        cash = cents(str(cash_chf))
+        equity = cents(str(equity_chf))
+    else:
+        if (cash_chf is not None or equity_chf is not None or legs!=1 or not autonomous or market_lot is not None
+                or cost_reserve is not None or native_terms.currency not in ("USD","USDT","EUR")
+                or native_terms.q.market!=asset or native_terms.q.book!=book
+                or native_terms.side!=signal or native_terms.now!=now
+                or native_terms.held!=int(D(str(held_units))*SCALE)):
+            raise ValueError("native_scan_currency_or_route_mismatch")
+        cash,equity=native_terms.cash_minor,native_terms.equity_minor
     held = int(D(str(held_units)) * SCALE)
     # Sizing is identical across rules and horizons proposing the same side/target.
     sizes = {}
+    resized = {}
     lot_blockers = {}
     for window in WINDOWS:
         if len(history) < window:
@@ -114,33 +127,44 @@ def scan(
                     rejected["quotes_or_risk"] += 1
                     continue
                 if target not in sizes:
-                    plan = size_order(
-                        book, side, target, cash=cash, equity=equity, held=held, quantity_step=quantity_step, legs=legs,
-                        require_exit_depth=cost_guard, autonomous=autonomous, fx_market=market_lot
-                    )
-                    touch = book.ask if side == "buy" else book.bid
-                    paper_cost = 0 if plan.reason else round_trip_cost(book,side,plan,legs=legs)
-                    screening_cost = paper_cost
-                    if not plan.reason and side == "buy" and cost_reserve:
-                        screening_cost = round_trip_cost(book,side,plan,legs=legs,cost_reserve=cost_reserve)
-                    lot_reason = None
-                    if not plan.reason and market_lot:
-                        from paper_trading.market_orders import check_market_lot
-                        try:
-                            check_market_lot(market_lot, side, plan.qty)
-                            if cost_guard and side == "buy":
-                                check_market_lot(market_lot, "sell", held + plan.qty)
-                        except Denied as blocked:
-                            lot_reason = blocked.reason
-                    sizes[target] = (
-                        plan,
-                        float(D(plan.qty) * touch / SCALE),
-                        screening_cost, paper_cost, lot_reason,
-                    )
+                    if native_terms is not None:
+                        if native_forecast_mean is not None and quality and require_confirmation and quality.confirmed:
+                            resize={}
+                            sizes[target]=native_terms.plan(target,entry_mean=native_forecast_mean,resize=resize)
+                            if resize:
+                                resized[target]=resize
+                        else:
+                            sizes[target]=native_terms.plan(target)
+                    else:
+                        plan = size_order(
+                            book, side, target, cash=cash, equity=equity, held=held, quantity_step=quantity_step, legs=legs,
+                            require_exit_depth=cost_guard, autonomous=autonomous, fx_market=market_lot
+                        )
+                        touch = book.ask if side == "buy" else book.bid
+                        paper_cost = 0 if plan.reason else round_trip_cost(book,side,plan,legs=legs)
+                        screening_cost = paper_cost
+                        if not plan.reason and side == "buy" and cost_reserve:
+                            screening_cost = round_trip_cost(book,side,plan,legs=legs,cost_reserve=cost_reserve)
+                        lot_reason = None
+                        if not plan.reason and market_lot:
+                            from paper_trading.market_orders import check_market_lot
+                            try:
+                                check_market_lot(market_lot, side, plan.qty)
+                                if cost_guard and side == "buy":
+                                    check_market_lot(market_lot, "sell", held + plan.qty)
+                            except Denied as blocked:
+                                lot_reason = blocked.reason
+                        sizes[target] = (
+                            plan,
+                            float(D(plan.qty) * touch / SCALE),
+                            screening_cost, paper_cost, lot_reason,
+                        )
                 plan, notional, cost, paper_cost, lot_reason = sizes[target]
                 if plan.reason:
                     cause = "exit_depth" if plan.reason == "exit_depth" else "size"
                     rejected[cause] = rejected.get(cause, 0) + 1
+                    if native_terms is not None:
+                        lot_blockers[plan.reason]=lot_blockers.get(plan.reason,0)+1
                     continue
                 if lot_reason:
                     rejected["size"] += 1
@@ -153,7 +177,7 @@ def scan(
                     physical_exit = (side == "sell" and physical_target_pct is not None
                                      and physical_target_pct >= 0 and value(held,book.mid)>equity*physical_target_pct/100)
                     if require_confirmation and (
-                        (side=="buy" and (current_momentum <= 1.25*cost or since_last_close < -paper_cost))
+                        (side=="buy" and ((native_forecast_mean is None and current_momentum <= 1.25*cost) or since_last_close < -paper_cost))
                         or (side=="sell" and not physical_exit and -current_momentum <= .5*cost)
                     ):
                         rejected["signal_cost"] += 1
@@ -164,7 +188,10 @@ def scan(
                         if reason:
                             rejected[reason] += 1
                             continue
-                        strength *= sqrt(min(1.0, 3 / window))
+                        # The native model supplies the forward economic edge;
+                        # historical directional agreement and quality are
+                        # independent confirmations, not another cost hurdle.
+                        strength = native_forecast_mean if native_forecast_mean is not None else strength*sqrt(min(1.0, 3 / window))
                     elif strength <= 0.5 * cost and not physical_exit:
                         if observe_cost_margin is not None and strength >= .75 * .5 * cost:
                             observe_cost_margin(side, strength, cost)
@@ -220,14 +247,17 @@ def scan(
                             "target_fraction": target,
                             **({"raw_target_pct":raw_target*100,"target_pct_after_committee":approved_target*100}
                                if committee_factor is not None else {}),
-                            "notional_chf": round(notional, 6),
+                            **({"notional_chf":round(notional,6),"gross_chf":plan.gross/100,"fee_chf":plan.fee/100}
+                               if native_terms is None else {"currency":native_terms.currency,"notional":round(notional,6),
+                                   "gross":plan.gross/100,"fee":plan.fee/100}),
                             "quantity": str(D(plan.qty) / SCALE),
-                            "gross_chf": plan.gross / 100,
-                            "fee_chf": plan.fee / 100,
+                            **({"entry_resize":resized[target]} if target in resized else {}),
                             "edge_pct": 100 * edge,
                             **({"adjusted_edge_pct": 100 * strength, "risk_cap_pct": None if autonomous else quality.exposure_limit * 100}
                                if quality else {}),
                             "roundtrip_cost_pct": 100 * cost,
+                            **({"economic_edge_source":"native_forward_mean","forecast_mean_pct":100*native_forecast_mean}
+                               if native_forecast_mean is not None else {}),
                             **({"entry_fee_reserve":describe(cost_reserve),"paper_roundtrip_cost_pct":100*paper_cost}
                                if side=="buy" and cost_reserve else {}),
                         },

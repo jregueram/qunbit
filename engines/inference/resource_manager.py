@@ -10,7 +10,28 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parents[2]
 LOCKFILE = ROOT / "data" / "ai-compute.lock"
 
-LOCAL_LOCK = threading.Lock()
+class FairSlot:
+    """FIFO inside the HP process, retaining the cross-process OS fence."""
+    def __init__(self):
+        from collections import deque
+        self.cv=threading.Condition()
+        self.queue=deque()
+        self.busy=False
+    def acquire(self,timeout=120):
+        ticket=object();deadline=time.monotonic()+max(0,timeout)
+        with self.cv:
+            self.queue.append(ticket)
+            while self.busy or self.queue[0] is not ticket:
+                left=deadline-time.monotonic()
+                if left<=0:
+                    self.queue.remove(ticket);self.cv.notify_all();return False
+                self.cv.wait(left)
+            self.queue.popleft();self.busy=True;return True
+    def release(self):
+        with self.cv:
+            self.busy=False;self.cv.notify_all()
+
+LOCAL_LOCK = FairSlot()
 
 
 class ComputeBusy(TimeoutError):

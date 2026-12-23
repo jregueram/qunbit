@@ -49,6 +49,7 @@ class AutonomousComputeShare(unittest.TestCase):
         self.assertEqual(self.report(500)["devices"][0]["last_ms"], 2000)
         self.ballot(4, 106, 108, owner="another-account")
         self.assertEqual(self.report()["devices"][0]["last_seq"], 1)
+        self.assertEqual(self.report()["measured_ms"], 2000)
 
     def test_existing_arbitration_and_new_optional_peer_each_count_once(self):
         self.ballot(1, 95, 97, autonomous=False)

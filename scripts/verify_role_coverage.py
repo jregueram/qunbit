@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import sqlite3
 import sys
+import zlib
 
 if not __package__:
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -81,13 +82,27 @@ def proposal_routing_report(directory):
     return result
 
 
+def _batch_performance(entry):
+    # Historical letter-only attempts predate the batch metadata column.
+    # Both sqlite3.Row and dictionaries expose keys(), but only dict has get().
+    raw = entry["batch_performance"] if "batch_performance" in entry.keys() else None
+    if raw is None or raw == "":
+        return {}
+    batch = json.loads(raw)
+    if batch is None:
+        return {}
+    if not isinstance(batch, dict):
+        raise ValueError("Metadatos de inferencia no válidos")
+    return batch
+
+
 def checked_queue_attempt(entry, options, sample, documented):
     from agents.role_queue import PROMPT, matches_evidence, translate
 
     question = entry["question"]
     marked = any(question == form + "\n" + PROMPT for form in documented)
     try:
-        batch = json.loads(entry["batch_performance"] or "null") or {}
+        batch = _batch_performance(entry)
         actual = batch.get("selection_mode") == "queue-booleans-v1"
         if actual != marked:
             raise ValueError("La presentación semántica no coincide con su recibo")
@@ -106,6 +121,51 @@ def checked_queue_attempt(entry, options, sample, documented):
         return bool(matches_evidence(observation,sample["evidence"]))
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Falta una salida verificable del modelo de la cola") from exc
+
+
+def checked_measurement_attempt(role, entry, options, sample, documented):
+    """Verify the raw declaration and its displayed letter before grading the measured fact."""
+    from agents.role_measurement import MODE, prompt, translate, statements_for
+
+    if role not in (7, 8, 23, 34):
+        raise ValueError("Rol sin comprobación semántica de medición")
+    suffix = prompt(role)
+    marked = any(entry["question"] == question + "\n" + suffix for question in documented)
+    batch = _batch_performance(entry)
+    actual = batch.get("selection_mode") == MODE
+    if actual != marked:
+        raise ValueError("La pregunta de medición no coincide con el recibo")
+    if not actual:
+        return None
+    try:
+        if (set(options) != set("ABC") or set(options.values()) != set(statements_for(role))
+                or batch["semantic_prompt"] != suffix or not isinstance(batch["raw_selection"], str)):
+            raise ValueError("El formato de medición no corresponde al rol")
+        # Keep object pairs to reject duplicate keys instead of accepting the last answer.
+        raw = json.loads(batch["raw_selection"], object_pairs_hook=lambda pairs: pairs)
+        if not isinstance(raw, list) or len(raw) != 1 or not isinstance(raw[0], tuple):
+            raise ValueError("Se requiere una única respuesta de medición")
+        key, reading = raw[0]
+        if (key != str(role) or not isinstance(reading, str) or batch["semantic_readings"] != {key:reading}
+                or translate(role, options, reading) != entry["choice"]):
+            raise ValueError("La opción marcada no coincide con la respuesta del modelo")
+        evidence = sample["evidence"]
+        if role in (23, 34):
+            value = evidence["complete" if role == 23 else "beats_references"]
+            if type(value) is not bool:
+                raise ValueError("Falta evidencia booleana")
+            return reading == ("verdadero" if value else "falso")
+        if role == 7:
+            count = evidence["accepted_timely"]
+            if type(count) is not int or count < 0:
+                raise ValueError("Falta el recuento de mediciones físicas aceptadas a tiempo")
+            return reading == ("varios" if count > 1 else "uno" if count else "cero")
+        high, median = evidence["max_age_s"], evidence["median_age_s"]
+        if not all(type(v) in (int,float) and math.isfinite(v) and v >= 0 for v in (high, median)):
+            raise ValueError("Faltan mediciones válidas de antigüedad del libro")
+        return reading == ("mayor" if high > median else "menor" if high < median else "igual")
+    except (KeyError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        raise ValueError("Falta una salida verificable del modelo de medición") from exc
 
 
 def checked_role(row, entries, original):
@@ -134,9 +194,19 @@ def checked_role(row, entries, original):
             raise ValueError(f"Las opciones guardadas del rol {role} contradicen su fuente")
         # Recompute the correct displayed letter from the original observation and meaning.
         expected_letter = next(key for key, text in options.items() if text==expected_text)
-        grounded = checked_queue_attempt(entry,options,sample,accepted_questions) if role==37 else None
+        batch = _batch_performance(entry)
+        if role in (7, 8, 23, 34):
+            grounded = checked_measurement_attempt(role,entry,options,sample,accepted_questions)
+        elif batch.get("selection_mode") == "measurement-v1":
+            raise ValueError("Medición semántica para un rol no compatible")
+        else:
+            grounded = checked_queue_attempt(entry,options,sample,accepted_questions) if role==37 else None
         correct = selected==expected_letter and grounded is not False
-        if (entry["actual_model"]!=assigned or (grounded is None and entry["question"] not in accepted_questions)
+        from agents.model_router_v2 import verified
+        route = batch.get("router_v2")
+        model_ok = (entry["actual_model"]==assigned if route is None else
+                    verified(route, row, entry["actual_model"]))
+        if (not model_ok or (grounded is None and entry["question"] not in accepted_questions)
                 or selected not in options or entry["expected"]!=expected_letter or entry["correct"]!=int(correct)):
             raise ValueError(f"El intento guardado del rol {role} contradice su fuente")
         if entry["started"]==row["started"]:
@@ -145,14 +215,41 @@ def checked_role(row, entries, original):
         if row["grounding"]=="contradicted" and latest and (latest["correct"] or row["model_choice"]!=latest["choice"]):
             raise ValueError(f"Reintento incorrectamente conciliado para el rol {role}")
         return None
-    if (row["actual_model"]!=assigned or row["check_version"]!=VERSION or row["grounding"]!="supported"
-            or latest is None or latest["correct"]!=1 or latest["choice"]!=row["model_choice"]
+    if (latest is None or row["actual_model"]!=latest["actual_model"] or row["check_version"]!=VERSION or row["grounding"]!="supported"
+            or latest["correct"]!=1 or latest["choice"]!=row["model_choice"]
             or row["summary"]!=expected_text or json.loads(row["skills_supplied"])!=json.loads(latest["skills"])
             or row["finished"] is None or row["started"] is None or row["finished"]<row["started"]):
         raise ValueError(f"No está verificado el resultado atribuido al rol {role}")
-    return dict(role=role,name=CATALOG[role-1][0],model=assigned,choice=row["model_choice"],
+    return dict(role=role,name=CATALOG[role-1][0],model=row["actual_model"],choice=row["model_choice"],
                 source_status=row["source_status"],fingerprint=row["fingerprint"],finished=row["finished"],
                 skills_supplied=json.loads(row["skills_supplied"]))
+
+
+def _specialist_reports(directory, proof, cycle, at):
+    """Replay the dated, persisted specialist input, including after the display window expires."""
+    from agents.review_bus import DB
+    from scripts import specialist_kernel as kernel
+    message = "No se pudo conciliar el lote de especialistas con su fuente"
+    if not isinstance(proof, str) or len(proof) != 64:
+        raise ValueError(message)
+    try:
+        with closing(read_only(directory / DB)) as db:
+            row = db.execute("SELECT * FROM batches WHERE proof=? AND cycle=? AND verified IS NOT NULL",
+                             (proof, cycle)).fetchone()
+        if row is None:
+            raise ValueError(message)
+        packet = kernel.unpack(row["packet"])
+        result = kernel.unpack(row["result"])
+        usage = json.loads(row["usage"])
+        if (packet["cycle"] != cycle or packet["at"] != at or kernel.digest(packet) != row["id"]
+                or kernel.digest([row["id"], row["node"], row["executor"], result, usage, row["verified"]]) != proof
+                or kernel.digest(kernel.calculate(packet)) != kernel.digest(result)):
+            raise ValueError(message)
+        return {role: {"output": json.dumps(dict(report, review_receipt=proof),
+                                            sort_keys=True, separators=(",", ":"), allow_nan=False)}
+                for role, report in result.items()}
+    except (sqlite3.Error, KeyError, TypeError, AttributeError, OSError, zlib.error, RecursionError) as exc:
+        raise ValueError(message) from exc
 
 
 def audit(directory, cycle=None):
@@ -180,12 +277,25 @@ def audit(directory, cycle=None):
             choices.setdefault(e["role"],[]).append(e)
         vectors=vector_report(db,cycle,roles)
     checked=[]
+    batches={}
     with closing(read_only(directory/"agents.sqlite3")) as reg:
         active={r[0] for r in reg.execute("SELECT id FROM roles WHERE suspended=0")}
         for receipt in receipts:
             role=receipt["role"]
             if role not in roles:raise ValueError(f"Rol desconocido: {role}")
-            original=reg.execute("SELECT output FROM reviews WHERE cycle=? AND role=?",(cycle,role)).fetchone()
+            source=json.loads(receipt["source_json"])
+            if "review_receipt" in source or source.get("native_specialist") is True:
+                proof=source.get("review_receipt")
+                if not isinstance(proof,str):
+                    raise ValueError("Falta la huella del lote de especialistas")
+                key=(proof,receipt["source_at"])
+                if key not in batches:
+                    batches[key]=_specialist_reports(directory,proof,cycle,receipt["source_at"])
+                original=batches[key].get(str(role))
+                if not original:
+                    raise ValueError(f"El lote no contiene el rol {role}")
+            else:
+                original=reg.execute("SELECT output FROM reviews WHERE cycle=? AND role=?",(cycle,role)).fetchone()
             result=checked_role(receipt,choices.get(role,()),original)
             if result:checked.append(result)
     ids={r["role"] for r in checked}

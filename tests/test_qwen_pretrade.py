@@ -22,6 +22,23 @@ class PretradeTests(unittest.TestCase):
                           evidence={"route":"extended","gross_chf":"10","fee_chf":".10","expires":140., "book": {"bid_at":99., "ask_at":99.}})
         self.now=100.
 
+    def test_native_buy_reprices_after_real_mobile_receipt(self):
+        self.facts.update(native_authorization=dict(account_scope="owner",intent=dict(epoch_sha256="E")))
+        self.facts["evidence"]["native_forecast"]=dict(model_input_digest="m",bar_sha256="h")
+        self.lease("tablet")
+        first=await_pretrade(self.directory,"native-first",self.facts,lambda:self.now)
+        self.assertEqual(first["action"],"wait")
+        self.assertEqual(first["pretrade_consensus"]["peer_review"],"defer")
+        self.vote("tablet","PASS")
+        self.now+=14
+        self.facts.update(at=self.now)
+        second=await_pretrade(self.directory,"native-second",self.facts,lambda:self.now)
+        self.assertEqual(second["action"],"pass")
+        proof=second["pretrade_consensus"]
+        self.assertEqual(proof["peer_review"],"reviewed")
+        self.assertLess(proof["votes"][0]["received"],proof["finished"])
+        self.assertNotEqual(proof["seq"],proof["votes"][0]["source_seq"])
+
     def lease(self,device,owner="test"):
         return request(self.directory,owner,dict(action="peer_task",device_id=device),self.now)["task"]
 

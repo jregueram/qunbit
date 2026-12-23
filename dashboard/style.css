@@ -1251,7 +1251,7 @@ select {
   text-decoration-thickness: 1px;
   text-underline-offset: 0.23em;
 }
-.qunbit-board .capital-sheet {
+:is(.qunbit-board,.member-capital) .capital-sheet {
   position: relative;
   isolation: isolate;
   min-width: 0;
@@ -1332,6 +1332,8 @@ select {
     sans-serif;
 }
 .capital-range {
+  display: block;
+  margin-top: 4px;
   color: #b5c5af;
   font:
     10px/1.35 Plex,
@@ -1916,7 +1918,7 @@ select {
   .qunbit-board > .board-stack {
     display: contents;
   }
-  .qunbit-board .capital-sheet { order: -2; }
+  :is(.qunbit-board,.member-capital) .capital-sheet { order: -2; }
   .qunbit-board .control-card { order: -1; }
   .capital-sheet .chart canvas {
     height: 120px;
@@ -2393,7 +2395,7 @@ p.performance-alert, span.performance-alert { color:#ffc8a3; }
   background: #214447;
   box-shadow: 0 3px 12px #163c3912;
 }
-.qunbit-board .capital-sheet {
+:is(.qunbit-board,.member-capital) .capital-sheet {
   background: radial-gradient(ellipse at 94% 5%, #e7ffaf 0%, transparent 48%),
               linear-gradient(125deg, #bdf43d 2%, #cbfa75 49%, #9ce4bc 100%);
   color: #16392d; border: 1px solid #a4c985; border-radius: 18px 18px 30px 18px;

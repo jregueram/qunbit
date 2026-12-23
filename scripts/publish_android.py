@@ -136,11 +136,25 @@ def prepare(work, temp, previous, source_hash, source, revision):
     git(work, "add", "--", *sorted(PORTAL), SOURCE_RECEIPT, DIRECTORY + "/latest.json")
     git(work, "add", "-f", "--", DIRECTORY + "/" + filename(meta))
     git(work, "commit", "-m", f"Publica Qunbit Android {meta['versionName']} ({meta['versionCode']})")
+    if revision:
+        from scripts.release_recovery import intent
+        intent(ROOT,meta,revision)
     git(work, "push", "--quiet", "origin", "HEAD:main")
     return meta
 
 
 def publish(source=ROOT, revision=None):
+    approval=ROOT/".tools/approved-android.json"
+    if approval.is_file() and json.loads(approval.read_bytes()).get("channel")=="tailnet":
+        raise RuntimeError("This HP uses the approved private Tailnet publisher")
+    from scripts.specialized_maintenance import specialized_operation
+    with specialized_operation(ROOT/"data/qunbit-v02/maintenance-coordination","publicacion-oficial") as gate:
+        if not gate.acquired:
+            raise RuntimeError("Publicación diferida: "+gate.reason)
+        return _publish(source,revision)
+
+
+def _publish(source=ROOT, revision=None):
     origin = (source / "config/public-origin.txt").read_text().strip()
     remote = urlsplit(git(RELAY, "remote", "get-url", "--push", "origin"))
     if origin != ORIGIN or (remote.scheme, remote.hostname, remote.path.removesuffix(".git")) != (
@@ -154,6 +168,7 @@ def publish(source=ROOT, revision=None):
         git(RELAY, "worktree", "add", "--quiet", "--detach", str(work), "origin/main")
         try:
             latest = json.loads((work / DIRECTORY / "latest.json").read_bytes())
+            published_before = latest.copy()
             receipt = work / SOURCE_RECEIPT
             source_hash = fingerprint(source)
             last = json.loads(receipt.read_bytes()) if receipt.exists() else {}
@@ -169,9 +184,14 @@ def publish(source=ROOT, revision=None):
                 latest = prepare(work, temp, latest, source_hash, source, revision)
             target = ROOT / "dist" / f"Qunbit-{latest['versionName']}.apk"
             target.parent.mkdir(exist_ok=True)
+            from scripts.release_transition import capture_before
+            capture_before(ROOT,latest)
             deploy(latest)
+            if not verified_online(latest):
+                raise RuntimeError("No se pudo acreditar la descarga estable de todos los bytes")
             from scripts.tablet_delivery import after_publish
-            after_publish(ROOT, latest, work / DIRECTORY / filename(latest))
+            after_publish(ROOT,latest,work/DIRECTORY/filename(latest),source=source,revision=revision,
+                          previous=last.get("revision"),previous_name=published_before["versionName"])
             print(f"Publicado y verificado: {target.name} ({latest['versionCode']})\n{ORIGIN}/android/qunbit.apk", flush=True)
         finally:
             git(RELAY, "worktree", "remove", "--force", str(work))

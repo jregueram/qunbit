@@ -162,6 +162,23 @@ def respond(directory, owner, question,
                 "de horquillas no acredita una operación. Datos: "
                 + json.dumps(measured,ensure_ascii=False,separators=(",",":")))})
 
+        if any(term in query for term in ("computo compartido", "aportacion de computo", "fondo de computo",
+                                           "correlacion entre", "correlaciones de mercado", "pronosticos del equipo")):
+            from backend.pool_resources import snapshot as pool_snapshot
+            try:
+                pool = pool_snapshot(directory)
+                latest = pool.get("latest_cpu")
+                context = {key:pool.get(key) for key in ("as_of","window_hours","numerical_by_worker","forecast_receipts",
+                               "scored","correct","persistence_correct","flat_correct","cpu_batches","volunteer_profiles")}
+                if latest:
+                    context["latest_cpu"] = {key:latest[key] for key in ("end","markets","intervals","pairs","market_stats")}
+                messages.append({"role":"user","content":
+                    "Mediciones fechadas del cómputo compartido. Las correlaciones describen las velas observadas. "
+                    "Los aciertos son pronósticos en sombra con desenlace conocido. Unidades monetarias sólo cuando consten. "
+                    + json.dumps(context,ensure_ascii=False,separators=(",",":"))})
+            except (OSError, sqlite3.Error, ValueError):
+                LOG.warning("No se pudo consultar el último informe de cómputo compartido.")
+
         # Keep ordinary questions fast.
         # Use collaborative reasoning on explicit request.
 

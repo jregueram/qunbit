@@ -76,7 +76,14 @@ def request_release():
     return {"message":message}
 
 
-def telemetry():
+def telemetry(directory=None):
+    if directory is not None:
+        from backend.native_activity98 import snapshot
+        current=snapshot(directory)
+        if current is not None:
+            last=(current.get("latest") or {}).get("at")
+            return dict(last=last,audit={"native_campaign":True,"incidents_reviewed":0},
+                        recent=current["recent"],rules=[],jobs=[],decisions=[],proposals=[],native=current)
     path = location() / "audit.sqlite3"
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
         db.row_factory = sqlite3.Row
@@ -112,9 +119,9 @@ def telemetry():
 
 def status(directory, owner):
     with _lock:
-        chat=qwen_conversation.recent(directory,owner)
+        chat,unavailable=qwen_conversation.recent_with_status(directory,owner)
         busy=_busy
-    return dict(**telemetry(),chat=chat,busy=busy)
+    return dict(**telemetry(directory),chat=chat,busy=busy,unavailable_turns=unavailable)
 
 
 def legacy_answer(directory,owner,key,question, context, previous):
@@ -203,6 +210,17 @@ def answer(directory, owner, key, question, context, previous):
 
     try:
         task = classify_task(question)
+        from backend.native_activity98 import factual_answer, snapshot
+        current=context.get("native")
+        if current is not None:
+            current=snapshot(directory)
+            direct=factual_answer(question,current)
+            if direct is not None:
+                from backend.native_activity98 import MODEL
+                message=direct;model=MODEL
+                return
+            # The current campaign is authoritative, never old conversations.
+            previous=[t for t in previous if t.get("at",0)>=current["campaign_started"]] if current else []
 
         facts = {
             "last": context.get("last"),
@@ -211,6 +229,9 @@ def answer(directory, owner, key, question, context, previous):
             "jobs": context.get("jobs", [])[:6]
         }
 
+        if current is not None:
+            facts={"current_campaign":{k:current.get(k) for k in ("reference","latest","counts","latest_trade","positions","halted",
+                   "recent_screen_outcomes","recent_size_reasons")},"scope":"owner paper USD/USDT"}
         evidence = json.dumps(
             facts, ensure_ascii=False, default=str
         )
@@ -292,7 +313,7 @@ def ask(directory,owner,question,key=None):
     from backend.identity import Denied
     if not isinstance(question,str) or not 1<=len(question.strip())<=600:
         raise Denied(400,"Escribe una pregunta de hasta 600 caracteres.")
-    context=telemetry()
+    context=telemetry(directory)
     with _lock:
         key=uuid4().hex if key is None else key
         prev = [] if _busy else qwen_conversation.recent(directory, owner)

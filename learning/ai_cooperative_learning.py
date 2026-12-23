@@ -21,6 +21,21 @@ def _summary(evidence):
     """Give the local model complete, bounded measurements from all three ledgers."""
     financial = evidence["financial"] or {}
     experiments = evidence["experiments"] or {}
+    if financial.get("reference")=="USD":
+        roles=[{"role":r.get("role"),"cycle":r.get("cycle"),
+                "measurement":str((r.get("measurement") or {}).get("summary",""))[:180],
+                "source":str((r.get("measurement") or {}).get("source",""))[:70],
+                "hypothesis":str((r.get("shadow_hypothesis") or {}).get("summary",""))[:120],
+                "model":(r.get("shadow_hypothesis") or {}).get("model")}
+               for r in evidence.get("role_observations",[])[:8]]
+        shadow=experiments.get("hybrid_shadow") or {}
+        usdt=shadow.get("usdt_research") or {}
+        return {"roles_with_grounded_evidence":roles,
+            "paper":{k:financial.get(k) for k in ("reference","operations","buys","sells","equity_usd","net_pnl_usd",
+                       "open_positions","fees_by_currency","drawdown_pct_recent","screen_outcomes_recent")},
+            "comparison":{**{k:experiments.get(k) for k in ("trials","predictions","outcomes","external_learning_samples")},
+                          "usd":shadow.get("episodes"),"usdt":usdt.get("episodes"),"securities_research":experiments.get("securities_research")},
+            "scope":"Native paper campaign, observed receipts only; no physical provider data."}
     replay = experiments.get("episode_study") or {}
     quantum = evidence["quantum"] or {}
     physical = quantum.get("physical_learning") or {}
@@ -42,11 +57,27 @@ def _summary(evidence):
     }
 
 
+def native_study(messages):
+    """A bounded advisory response. Never retry a genuinely occupied slot."""
+    opts=dict(concise=True,timeout=180,slot_timeout=90,allow_fallback=False,max_tokens=192)
+    try:return ask(messages,task="general",**opts)
+    except RuntimeError as exc:
+        # ai_team.ask preserves ComputeBusy as its own exception, and wraps
+        # model-specific transport failures in RuntimeError.
+        from engines.inference.resource_manager import ComputeBusy
+        if isinstance(exc,ComputeBusy):raise
+        if not any(k in str(exc) for k in ("HTTPError","TimeoutError","no answer","RuntimeError")):raise
+        return ask(messages,task="automation",**opts)
+
 def cycle(directory):
     directory = Path(directory)
 
-    status = autonomous_optimizer.status(directory)
-    report = status.get("report")
+    from learning.native_feedback94 import collect
+    report=collect(directory)
+    native=report is not None
+    if not native:
+        status = autonomous_optimizer.status(directory)
+        report = status.get("report")
 
     if not report or (report.get("financial") or {}).get("status") != "measured":
         return "no_evidence"
@@ -58,7 +89,7 @@ def cycle(directory):
     }
 
     from agents.role_advisory import request_learning
-    request_learning(directory,evidence)
+    if not native:request_learning(directory,evidence)
     from agents.role_learning import inputs as measured_roles
     role_inputs=measured_roles(directory,time.time())
     if role_inputs:
@@ -136,7 +167,16 @@ def cycle(directory):
         }
     ]
 
-    result = ask(messages, task="analysis", concise=True)
+    from agents.role_advisory import refresh_interval
+    if native:
+        request_learning(directory,evidence)
+        # A small local model and FIFO wait prevent starvation by large
+        # specialists. No inference waits in the order execution thread.
+        result=native_study(messages)
+    elif refresh_interval(directory) is not None:
+        result=ask(messages,task="analysis",concise=True,timeout=180,slot_timeout=8,allow_fallback=False)
+    else:
+        result = ask(messages, task="analysis", concise=True)
 
     from backend.personal_finance import seal
 
@@ -187,7 +227,9 @@ def worker(directory, stop, observe=None):
             observe("checking", None)
         try:
             result = cycle(directory)
-            delay = 60 if result == "no_evidence" else PERIOD
+            # New verified role observations can arrive while a study is cooling down.
+            # Poll the evidence ledger without calling a model until the study is due.
+            delay = 60 if result in ("no_evidence","already_analyzed","cooldown") else PERIOD
             failure_delay = 60
             error = None
             LOG.info("AI learning: %s", result)
